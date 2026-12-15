@@ -399,6 +399,12 @@ namespace AstroSymbols
                 // тоже касается края.
                 if (bounds.Width >= width * 0.9 && bounds.Height >= height * 0.9) continue;
 
+                // Стол за краем листа или тёмная полоса обреза – это фон, а не рисунок:
+                // такая область тянется через весь кадр. Обрезанный символ тоже касается
+                // края, но занимает в длину лишь часть кадра, поэтому проверка идёт по
+                // противоположным краям сразу, а не по одному.
+                if (SpansFrame(bounds, width, height)) continue;
+
                 // Обводка листа повторяет его рамку – её нельзя принимать за символ.
                 if (TouchesAllSides(bounds, search)) continue;
 
@@ -710,6 +716,17 @@ namespace AstroSymbols
         {
             Rectangle bounds = component.Bounds;
             return bounds.Width * bounds.Height;
+        }
+
+        /// <summary>
+        /// Область тянется от одного края кадра до противоположного: так выглядит стол за
+        /// краем листа, тень от края и полоса обреза. Символ так не выглядит даже обрезанный.
+        /// </summary>
+        private static bool SpansFrame(Rectangle bounds, int width, int height)
+        {
+            bool acrossWidth = bounds.Left <= 1 && bounds.Right >= width - 1;
+            bool acrossHeight = bounds.Top <= 1 && bounds.Bottom >= height - 1;
+            return acrossWidth || acrossHeight;
         }
 
         /// <summary>

@@ -123,6 +123,7 @@ namespace AstroSymbols
             foreach (PhotoEntry entry in photoSet.Entries)
             {
                 if (entry.Class != symbol) continue;
+                if (entry.Split) continue;
 
                 if (entry.Preview != null)
                     flow.Controls.Add(CreateCell(entry.Preview, "фото" + Environment.NewLine + entry.FileName, false));

@@ -18,6 +18,9 @@ namespace AstroSymbols
         public Glyph Glyph;
         public Bitmap Preview;
         public string Note = string.Empty;
+
+        /// <summary>Лист с сеткой, который разбит на части вручную и в выборку не идёт</summary>
+        public bool Split;
     }
 
     /// <summary>
@@ -44,6 +47,12 @@ namespace AstroSymbols
         /// <summary>Рабочая сторона кадра: фотографии телефона слишком велики для обработки целиком</summary>
         private const int WorkingSide = 900;
 
+        /// <summary>
+        /// Пометка в имени файла, которым лист уже разбит на части вручную
+        /// (sun12.jpg → sun12-chast-1.jpg … sun12-chast-12.jpg)
+        /// </summary>
+        private const string PartMark = "-chast-";
+
         private static readonly string[] FileNames =
         {
             "sun", "moon", "mercury", "venus", "mars",
@@ -57,6 +66,9 @@ namespace AstroSymbols
         };
 
         public readonly List<PhotoEntry> Entries = new List<PhotoEntry>();
+
+        /// <summary>Сколько листов пропущено: их части уже лежат в pictures отдельными файлами</summary>
+        public int SplitCount { get; private set; }
 
         public string Folder { get; private set; }
 
@@ -115,6 +127,26 @@ namespace AstroSymbols
         }
 
         /// <summary>
+        /// Есть ли рядом части этого листа: sun12.jpg → sun12-chast-1.jpg и т.д.
+        /// Для самих частей всегда false.
+        /// </summary>
+        private static bool HasParts(List<string> files, string file)
+        {
+            string name = Path.GetFileNameWithoutExtension(file);
+            if (string.IsNullOrEmpty(name)) return false;
+            if (name.IndexOf(PartMark, StringComparison.OrdinalIgnoreCase) >= 0) return false;
+
+            string prefix = name + PartMark;
+            foreach (string other in files)
+            {
+                string otherName = Path.GetFileNameWithoutExtension(other);
+                if (otherName != null && otherName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
         /// Загрузка всех фотографий папки и их предобработка тем же конвейером, что и кадры камеры
         /// </summary>
         public void Load(string folder, ImageProcessor processor, Action<int, int> progress = null)
@@ -125,6 +157,7 @@ namespace AstroSymbols
 
             Folder = folder;
             Entries.Clear();
+            SplitCount = 0;
 
             var files = new List<string>();
             foreach (string pattern in new[] { "*.jpg", "*.jpeg", "*.png", "*.bmp" })
@@ -145,6 +178,19 @@ namespace AstroSymbols
                 {
                     entry.Note = "имя файла не совпало ни с одним включённым классом";
                     Entries.Add(entry);
+                    if (progress != null) progress(i + 1, files.Count);
+                    continue;
+                }
+
+                // Лист с сеткой разбит на части вручную и части лежат рядом отдельными
+                // файлами. Целый лист в выборку не идёт: иначе каждая часть попала бы
+                // в обучение дважды – сама по себе и внутри листа.
+                if (HasParts(files, file))
+                {
+                    entry.Note = "лист разбит на части вручную – в выборку идут они";
+                    entry.Split = true;
+                    Entries.Add(entry);
+                    ++SplitCount;
                     if (progress != null) progress(i + 1, files.Count);
                     continue;
                 }

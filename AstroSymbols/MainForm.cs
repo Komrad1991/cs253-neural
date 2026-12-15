@@ -1143,8 +1143,10 @@ namespace AstroSymbols
                         statusLabel.Text = "Фото-выборка готова";
                         AppendLog($"Фото-выборка: фотографий {set.Count} (образ найден на {set.FoundCount}), " +
                                   $"искажённых вариантов {generated.Count} – в выборку добавлены только они");
+                        if (set.SplitCount > 0)
+                            AppendLog($"  листов с сеткой пропущено: {set.SplitCount} – они уже разбиты на части");
                         foreach (PhotoEntry entry in set.Entries)
-                            if (entry.Glyph == null)
+                            if (entry.Glyph == null && !entry.Split)
                                 AppendLog($"  не распознано: {entry.FileName} – {entry.Note}");
                         RefreshStatistics();
                     });
