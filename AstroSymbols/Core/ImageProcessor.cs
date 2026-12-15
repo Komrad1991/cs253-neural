@@ -117,25 +117,47 @@ namespace AstroSymbols
 
             byte[] ink = Binarize(gray, width, height);
 
-            // Символ рисуется на листе бумаги, поэтому сначала ищем лист:
-            // так из образа гарантированно уходят стол, тень и посторонние предметы
-            Rectangle search = FindPaper(gray, width, height);
-            result.Paper = search;
+            // Символ рисуется на листе бумаги, поэтому сначала ищем лист: так из образа
+            // гарантированно уходят стол, тень и посторонние предметы
+            byte[] paperMask;
+            Rectangle search = FindPaper(gray, width, height, out paperMask);
+
+            // Всё за пределами листа стирается до поиска штрихов. Без этого текстура стола,
+            // тень от руки и обводка листа дают сотни «штрихов» вокруг листа: они шумят
+            // на бинарном изображении и попадают в рамку образа.
+            if (!search.IsEmpty)
+                MaskOutside(ink, width, height, search, paperMask);
 
             int components;
             Rectangle bounds = FindBounds(ink, width, height, search, out components);
+
+            // Лист мог быть найден неверно (блик, тень, градиент освещения). Тогда внутри
+            // него не окажется ни одного штриха, и образ терялся бы целиком. В этом случае
+            // поиск повторяется по всему кадру: лучше рискнуть фоном, чем потерять символ.
+            if (bounds.IsEmpty && !search.IsEmpty)
+            {
+                search = Rectangle.Empty;
+                ink = Binarize(gray, width, height);
+                bounds = FindBounds(ink, width, height, search, out components);
+            }
+
+            result.Paper = search;
             result.Components = components;
             result.Bounds = bounds;
 
             if (bounds.IsEmpty)
             {
                 result.Binary = ToBitmap(ink, width, height);
-                result.Note = "Образ не найден";
+                DrawOverlay(result.Binary, search, Rectangle.Empty);
+                result.Note = search.IsEmpty
+                    ? "Лист не найден, образ не найден"
+                    : "На листе не найдено ни одного штриха";
                 return result;
             }
 
             Glyph glyph = Normalize(ink, width, height, bounds);
             result.Binary = ToBitmap(ink, width, height);
+            DrawOverlay(result.Binary, search, bounds);
             result.Glyph = glyph;
 
             if (glyph.InkRatio < Settings.MinInkRatio)
@@ -144,12 +166,20 @@ namespace AstroSymbols
                 return result;
             }
 
-            result.Found = true;
-            result.Note = $"Образ: {bounds.Width}×{bounds.Height}, штрихов: {components}, заполнение {glyph.InkRatio:P1}";
-
-            // Подсказка оператору: если «образ» совпал с кадром целиком, в него попал фон
+            // Рамка во весь кадр означает, что листа в кадре нет и в образ попал фон:
+            // на столе без бумаги шум даёт сотни «штрихов» по всему полю зрения.
+            // Такой кадр нельзя отдавать на распознавание – сеть получит случайный набор
+            // сенсоров и всё равно ответит одним из классов.
             if (bounds.Width > width * 0.92 && bounds.Height > height * 0.92)
-                result.Note += " · образ совпал с кадром, в него попал фон – нужен белый лист";
+            {
+                result.Note = "Образ совпал с кадром, в него попал фон – нужен белый лист";
+                return result;
+            }
+
+            result.Found = true;
+            string paperNote = search.IsEmpty ? "лист не найден" : $"лист {search.Width}×{search.Height}";
+            result.Note = $"{paperNote} · образ {bounds.Width}×{bounds.Height} · штрихов {components} · " +
+                          $"заполнение {glyph.InkRatio:P1}";
 
             return result;
         }
@@ -322,18 +352,18 @@ namespace AstroSymbols
         }
 
         /// <summary>
-        /// Отсечение мелкого шума и поиск рамки символа.
+        /// Отсечение мелкого шума и поиск рамки образа.
         ///
-        /// Просто объединять рамки всех найденных штрихов нельзя: кроме символа в бинарное
-        /// изображение попадают стол, тень и край листа, рамка растягивается на весь кадр,
-        /// и сеть видит не символ, а «кашу», выдавая один и тот же класс. Поэтому поиск идёт
-        /// в два шага: определяется лист бумаги (символ рисуется на нём), а затем внутри листа
-        /// выбирается самый крупный по рамке штрих, к которому присоединяются только близкие
-        /// штрихи того же символа.
+        /// Символ рисуется на листе бумаги, поэтому сначала определяется лист (FindPaper),
+        /// а затем внутри листа берутся ВСЕ штрихи: и сам символ, и его отдельные части
+        /// (точка в круге, рожки, перекладины). Раньше за образ принимался только самый
+        /// крупный штрих с «прилипшими» соседями в пределах зазора, и символ, нарисованный
+        /// из нескольких разнесённых частей, распознавался неверно.
         ///
+        /// Отбрасываются только заведомо посторонние области: фон и тень (почти весь кадр),
+        /// обводка листа (касается всех его сторон) и сплошные пятна без просветов.
         /// Опираться на «штрих касается края кадра» нельзя: крупный символ, обрезанный полями
-        /// кадра, тоже касается края, и тогда опорной точкой становится случайная мелкая точка
-        /// внутри символа – именно так Меркурий превращался в Венеру.
+        /// кадра, тоже касается края.
         /// </summary>
         private Rectangle FindBounds(byte[] ink, int width, int height, Rectangle search, out int components)
         {
@@ -342,18 +372,13 @@ namespace AstroSymbols
             List<InkComponent> found = CollectComponents(ink, width, height, Settings.MinComponentArea);
             if (found.Count == 0) return Rectangle.Empty;
 
-            // Лист мог быть найден неверно (блик, тень, градиент освещения). Тогда внутри
-            // него не окажется ни одного штриха, и образ терялся бы целиком. В этом случае
-            // поиск повторяется по всему кадру: лучше рискнуть фоном, чем потерять символ.
-            Rectangle result = SelectBounds(ink, found, width, height, search, out components);
-            if (!result.IsEmpty || search.IsEmpty) return result;
-
-            List<InkComponent> all = CollectComponents(ink, width, height, Settings.MinComponentArea);
-            return SelectBounds(ink, all, width, height, Rectangle.Empty, out components);
+            return SelectBounds(ink, found, width, height, search, out components);
         }
 
         /// <summary>
-        /// Выбор рамки образа внутри заданной области поиска
+        /// Выбор рамки образа внутри заданной области поиска: объединяются рамки всех
+        /// штрихов, лежащих на листе. Посторонние области стираются из бинарного кадра,
+        /// чтобы на экране и в образе остался только рисунок.
         /// </summary>
         private Rectangle SelectBounds(byte[] ink, List<InkComponent> found, int width, int height,
             Rectangle search, out int components)
@@ -363,7 +388,6 @@ namespace AstroSymbols
 
             if (search.IsEmpty) search = new Rectangle(0, 0, width, height);
 
-            var inside = new List<InkComponent>();
             var candidates = new List<InkComponent>();
 
             foreach (InkComponent component in found)
@@ -372,75 +396,50 @@ namespace AstroSymbols
 
                 // Фон, тень и край листа всегда растянуты почти на весь кадр – это не символ.
                 // Проверять «штрих касается края» нельзя: обрезанный полями кадра символ
-                // тоже касается края, и тогда опорным станет случайная точка внутри него.
+                // тоже касается края.
                 if (bounds.Width >= width * 0.9 && bounds.Height >= height * 0.9) continue;
 
                 // Обводка листа повторяет его рамку – её нельзя принимать за символ.
-                // Сравнивать нужно с рамкой листа, а не с рамкой поиска: поиск идёт по
-                // всему кадру, когда лист не найден, и тогда правило не срабатывало.
                 if (TouchesAllSides(bounds, search)) continue;
 
                 // Сплошное пятно почти без просветов – это тень или засветка, а не рисунок:
                 // у нарисованного символа штрих тонкий, и внутри рамки много белого.
                 if (IsSolidBlob(component)) continue;
 
-                // Штрих целиком внутри листа – обычный случай
-                if (search.Contains(bounds))
-                {
-                    inside.Add(component);
-                    candidates.Add(component);
-                    continue;
-                }
-
-                // Штрих выходит за край листа: посторонний предмет (стол, рука) отсекается,
-                // но символ, обрезанный краем листа, должен остаться в образе
-                Rectangle clipped = Rectangle.Intersect(bounds, search);
-                long clippedArea = (long)clipped.Width * clipped.Height;
-                if (clippedArea * 10 >= (long)Extent(component) * 6)
-                    inside.Add(component);
+                // За пределами листа штрихи уже стёрты (MaskOutside), поэтому всё,
+                // что осталось, нарисовано на бумаге
+                candidates.Add(component);
             }
 
-            // Внутри листа ничего нет – значит символ выходит за его край, берём всё пересекающееся
-            if (candidates.Count == 0) candidates = inside;
             if (candidates.Count == 0) return Rectangle.Empty;
 
-            // Опорный штрих – самый крупный по занимаемой площади участку кадра
-            // (учитывается рамка, а не число пикселей: у окружности и кольца штрих
-            // тонкий, а сам символ большой)
-            InkComponent anchor = candidates[0];
+            // Главный штрих – самый крупный. Остальные принимаются, если лежат рядом с ним
+            // (точка в круге, рожки, перекладины) или сами по себе крупные. Далёкая мелкая
+            // крупинка – это шум камеры или край тени, а не часть рисунка: она расширяет
+            // рамку образа, и символ при масштабировании становится мельче.
+            InkComponent main = candidates[0];
             foreach (InkComponent component in candidates)
-                if (Extent(component) > Extent(anchor))
-                    anchor = component;
+                if (component.Area > main.Area)
+                    main = component;
 
-            var used = new List<InkComponent> { anchor };
-            Rectangle result = anchor.Bounds;
+            int gap = Math.Max(12, (int)(Math.Min(search.Width, search.Height) * 0.12));
+            Rectangle near = main.Bounds;
+            near.Inflate(gap, gap);
 
-            // Штрихи одного символа (точка в круге, рожки, перекладины) расположены рядом,
-            // поэтому присоединяем всё, что попадает в расширенную рамку уже собранного образа.
-            // Зазор фиксированный и считается от кадра, а не от размера образа: иначе
-            // на крупном символе он раздувается и «прилипает» к посторонним штрихам по всему кадру.
-            int gap = Math.Max(8, (int)(Math.Min(width, height) * 0.07));
+            var used = new List<InkComponent>();
+            Rectangle result = Rectangle.Empty;
 
-            for (int pass = 0; pass < 4; pass++)
+            foreach (InkComponent component in candidates)
             {
-                bool grown = false;
-                Rectangle expanded = Rectangle.Inflate(result, gap, gap);
+                bool close = near.IntersectsWith(component.Bounds);
+                bool big = component.Area * 5L >= main.Area;
+                if (!close && !big) continue;
 
-                // Присоединяем и штрихи, целиком лежащие на листе, и штрихи, обрезанные
-                // его краем: крупный символ часто выходит за отступ листа, и если такие
-                // штрихи не присоединять, они стираются и в образе остаётся одна точка.
-                foreach (InkComponent component in inside)
-                {
-                    if (used.Contains(component)) continue;
-                    if (!expanded.IntersectsWith(component.Bounds)) continue;
-
-                    used.Add(component);
-                    result = Rectangle.Union(result, component.Bounds);
-                    grown = true;
-                }
-
-                if (!grown) break;
+                used.Add(component);
+                result = result.IsEmpty ? component.Bounds : Rectangle.Union(result, component.Bounds);
             }
+
+            if (used.Count == 0) return Rectangle.Empty;
 
             // Остальное – посторонние штрихи, в образ они не входят
             foreach (InkComponent component in found)
@@ -453,20 +452,39 @@ namespace AstroSymbols
 
         /// <summary>
         /// Поиск листа бумаги: самая крупная светлая область кадра.
-        /// Символ рисуется на листе, поэтому искать штрихи нужно внутри листа –
-        /// так из образа гарантированно исключаются стол, тень и посторонние предметы,
-        /// а крупный символ не отбрасывается как «фон».
-        /// Возвращает рамку листа с небольшим отступом либо Rectangle.Empty,
-        /// если светлая область не похожа на лист (слишком мала или не выделяется по яркости).
+        /// Символ рисуется на листе, поэтому искать штрихи нужно внутри листа – так из образа
+        /// гарантированно исключаются стол, тень и посторонние предметы, а крупный символ
+        /// не отбрасывается как «фон».
+        ///
+        /// Маска листа строится по порогу Оцу и предварительно сглаживается: без сглаживания
+        /// штрихи и шум разрывают светлую область на куски, и лист определяется наполовину.
+        /// Затем в маске заполняются внутренние отверстия: нарисованный символ – это дырка
+        /// в светлой области, но она со всех сторон окружена бумагой, а рука или предмет,
+        /// лежащий на краю листа, соединены с внешним фоном и остаются за пределами маски.
+        ///
+        /// Возвращает рамку листа с небольшим отступом либо Rectangle.Empty, если светлая
+        /// область не похожа на лист (слишком мала или не выделяется по яркости).
         /// </summary>
-        private static Rectangle FindPaper(byte[] gray, int width, int height)
+        private static Rectangle FindPaper(byte[] gray, int width, int height, out byte[] mask)
         {
+            mask = null;
+
             int threshold = OtsuThreshold(gray);
 
             var bright = new byte[gray.Length];
             for (int i = 0; i < gray.Length; i++)
                 if (gray[i] > threshold)
                     bright[i] = 1;
+
+            // Закрытие (расширение → сжатие) склеивает светлые куски листа, разделённые
+            // штрихом, тенью от руки или шумом камеры
+            int radius = Math.Max(2, Math.Min(width, height) / 60);
+            bright = Morph(bright, width, height, radius, true);
+            bright = Morph(bright, width, height, radius, false);
+
+            // Штрихи символа – отверстия в светлой области. Заполняем их, иначе маска листа
+            // окажется «в дырках» и нарисованное на бумаге будет стёрто вместе с фоном.
+            FillHoles(bright, width, height);
 
             int minArea = Math.Max(1, (int)(width * (long)height * 0.12));
             List<InkComponent> blobs = CollectComponents(bright, width, height, minArea);
@@ -479,8 +497,6 @@ namespace AstroSymbols
 
             // Штрихи символа делят светлую маску листа на куски, поэтому рамка листа –
             // это объединение всех крупных светлых областей, а не только самой большой.
-            // Иначе лист, перечёркнутый длинной линией, определяется наполовину,
-            // и символ оказывается «вне листа».
             Rectangle bounds = paper.Bounds;
             foreach (InkComponent blob in blobs)
                 bounds = Rectangle.Union(bounds, blob.Bounds);
@@ -508,7 +524,140 @@ namespace AstroSymbols
             if (bounds.Width < 16 || bounds.Height < 16) return Rectangle.Empty;
             if ((long)bounds.Width * bounds.Height < width * (long)height * 0.10) return Rectangle.Empty;
 
+            mask = bright;
             return bounds;
+        }
+
+        /// <summary>
+        /// Стирание штрихов за пределами листа: остаётся только то, что нарисовано на бумаге.
+        /// Стол, тень от руки, обводка листа и посторонние предметы в образ не попадают.
+        /// Проверяется не только рамка листа, но и его маска: рука или предмет, лежащий
+        /// на краю листа, попадает внутрь рамки, но бумагой не является.
+        /// </summary>
+        private static void MaskOutside(byte[] ink, int width, int height, Rectangle paper, byte[] mask)
+        {
+            for (int y = 0; y < height; y++)
+            {
+                int row = y * width;
+                bool insideRow = y >= paper.Top && y < paper.Bottom;
+
+                for (int x = 0; x < width; x++)
+                {
+                    if (insideRow && x >= paper.Left && x < paper.Right
+                        && (mask == null || mask[row + x] != 0))
+                        continue;
+
+                    ink[row + x] = 0;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Заполнение внутренних отверстий маски: всё, что не связано с краем кадра,
+        /// считается частью листа. Так в маску попадают штрихи символа (они окружены
+        /// бумагой), но не попадают рука и предметы, лежащие на краю листа.
+        /// Заливка построчная: стек хранит по одному пикселю на строку, а не на область.
+        /// </summary>
+        private static void FillHoles(byte[] mask, int width, int height)
+        {
+            var outside = new bool[mask.Length];
+            var stack = new Stack<int>();
+
+            for (int x = 0; x < width; x++)
+            {
+                Seed(mask, outside, stack, x, 0, width);
+                Seed(mask, outside, stack, x, height - 1, width);
+            }
+            for (int y = 0; y < height; y++)
+            {
+                Seed(mask, outside, stack, 0, y, width);
+                Seed(mask, outside, stack, width - 1, y, width);
+            }
+
+            while (stack.Count > 0)
+            {
+                int index = stack.Pop();
+                int y = index / width;
+                int rowStart = y * width;
+                int rowEnd = rowStart + width - 1;
+
+                int left = index;
+                while (left > rowStart && mask[left - 1] == 0 && !outside[left - 1]) --left;
+
+                int right = index;
+                while (right < rowEnd && mask[right + 1] == 0 && !outside[right + 1]) ++right;
+
+                for (int i = left; i <= right; i++) outside[i] = true;
+
+                int first = left - rowStart;
+                int last = right - rowStart;
+
+                if (y > 0)
+                    for (int x = first; x <= last; x++)
+                        Seed(mask, outside, stack, x, y - 1, width);
+                if (y < height - 1)
+                    for (int x = first; x <= last; x++)
+                        Seed(mask, outside, stack, x, y + 1, width);
+            }
+
+            for (int i = 0; i < mask.Length; i++)
+                if (mask[i] == 0 && !outside[i]) mask[i] = 1;
+        }
+
+        private static void Seed(byte[] mask, bool[] outside, Stack<int> stack, int x, int y, int width)
+        {
+            int index = y * width + x;
+            if (mask[index] != 0 || outside[index]) return;
+            outside[index] = true;
+            stack.Push(index);
+        }
+
+        /// <summary>
+        /// Морфология бинарной маски: расширение (dilate) или сжатие (erode) квадратом
+        /// радиуса radius. Используется для склейки светлой маски листа.
+        /// Считается по интегральному изображению маски: окно 83×83 на кадре 4400×2500
+        /// при прямом переборе даёт десятки миллиардов операций, здесь – один проход.
+        /// </summary>
+        private static byte[] Morph(byte[] mask, int width, int height, int radius, bool dilate)
+        {
+            int stride = width + 1;
+            var integral = new int[stride * (height + 1)];
+            for (int y = 0; y < height; y++)
+            {
+                int sum = 0;
+                int row = y * width;
+                int previous = y * stride;
+                int current = (y + 1) * stride;
+                for (int x = 0; x < width; x++)
+                {
+                    if (mask[row + x] != 0) sum++;
+                    integral[current + x + 1] = integral[previous + x + 1] + sum;
+                }
+            }
+
+            var result = new byte[mask.Length];
+            for (int y = 0; y < height; y++)
+            {
+                int y0 = Math.Max(0, y - radius);
+                int y1 = Math.Min(height - 1, y + radius);
+                int top = y0 * stride;
+                int bottom = (y1 + 1) * stride;
+                for (int x = 0; x < width; x++)
+                {
+                    int x0 = Math.Max(0, x - radius);
+                    int x1 = Math.Min(width - 1, x + radius);
+
+                    int count = integral[bottom + x1 + 1] - integral[top + x1 + 1]
+                              - integral[bottom + x0] + integral[top + x0];
+                    int area = (x1 - x0 + 1) * (y1 - y0 + 1);
+
+                    // Расширение: в окне есть светлый пиксель. Сжатие: светлые все
+                    bool value = dilate ? count > 0 : count == area;
+                    result[y * width + x] = value ? (byte)1 : (byte)0;
+                }
+            }
+
+            return result;
         }
 
         /// <summary>
@@ -750,6 +899,37 @@ namespace AstroSymbols
             var glyph = new Glyph(width, height);
             Array.Copy(ink, glyph.Ink, ink.Length);
             return glyph.ToBitmap();
+        }
+
+        /// <summary>
+        /// Подсветка на бинарном кадре: рамка листа (синяя) и рамка образа (зелёная).
+        /// Нужна оператору, чтобы видеть, за что «зацепился» алгоритм.
+        /// </summary>
+        private static void DrawOverlay(Bitmap bitmap, Rectangle paper, Rectangle bounds)
+        {
+            if (bitmap == null) return;
+
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.SmoothingMode = SmoothingMode.None;
+
+                if (!paper.IsEmpty)
+                    using (var pen = new Pen(Color.FromArgb(70, 130, 190), 2))
+                        graphics.DrawRectangle(pen, Clamp(paper, bitmap.Width, bitmap.Height));
+
+                if (!bounds.IsEmpty)
+                    using (var pen = new Pen(Color.FromArgb(0, 150, 70), 2))
+                        graphics.DrawRectangle(pen, Clamp(bounds, bitmap.Width, bitmap.Height));
+            }
+        }
+
+        private static Rectangle Clamp(Rectangle rectangle, int width, int height)
+        {
+            int left = Math.Max(0, Math.Min(rectangle.Left, width - 1));
+            int top = Math.Max(0, Math.Min(rectangle.Top, height - 1));
+            int right = Math.Max(left + 1, Math.Min(rectangle.Right, width));
+            int bottom = Math.Max(top + 1, Math.Min(rectangle.Bottom, height));
+            return new Rectangle(left, top, right - left, bottom - top);
         }
     }
 }

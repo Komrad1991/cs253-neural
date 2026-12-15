@@ -177,7 +177,7 @@ namespace AstroSymbols
 
             double[] output = workspace.Activations[layersCount];
             int outputsCount = output.Length;
-            int actualClass = sample.Class;
+            int actualClass = sample.Output;
 
             double sampleError = 0.0;
             double[] outputDelta = workspace.Deltas[layersCount - 1];
