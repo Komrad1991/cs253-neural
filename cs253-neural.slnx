@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/data/" />
+  <Project Path="AstroSymbols/AstroSymbols.csproj" Id="a7c4e2b1-3f5d-4a8b-9c6e-2d1f0b7a5c93" />
+  <Project Path="cs253-neural/cs253-neural.csproj" />
+  <Project Path="NeuralNetwork1/NeuralNetwork1/NeuralNetwork1.csproj" Id="c2bdfda7-073d-4c75-a270-aa47932d4f0d" />
+</Solution>
