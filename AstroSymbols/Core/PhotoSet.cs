@@ -107,6 +107,7 @@ namespace AstroSymbols
 
             for (int i = 0; i < Symbols.Count; i++)
             {
+                if (!Symbols.IsEnabled(i)) continue;
                 if (name.Contains(FileNames[i])) return i;
                 if (name.Contains(RussianNames[i])) return i;
             }
@@ -142,7 +143,7 @@ namespace AstroSymbols
 
                 if (entry.Class < 0)
                 {
-                    entry.Note = "имя файла не совпало ни с одним классом";
+                    entry.Note = "имя файла не совпало ни с одним включённым классом";
                     Entries.Add(entry);
                     if (progress != null) progress(i + 1, files.Count);
                     continue;

@@ -29,13 +29,23 @@ namespace AstroSymbols
         }
 
         /// <summary>
-        /// Эталонный вектор выходов (1 – свой класс, 0 – остальные)
+        /// Номер выхода сети для этого класса; -1, если класс выключен в наборе
+        /// </summary>
+        public int Output
+        {
+            get { return Symbols.OutputOf(Class); }
+        }
+
+        /// <summary>
+        /// Эталонный вектор выходов (1 – свой класс, 0 – остальные).
+        /// Позиция единицы – номер выхода сети, а не номер символа.
         /// </summary>
         public double[] Target(int outputsCount)
         {
             var target = new double[outputsCount];
-            if (Class >= 0 && Class < outputsCount)
-                target[Class] = 1.0;
+            int output = Output;
+            if (output >= 0 && output < outputsCount)
+                target[output] = 1.0;
             return target;
         }
     }
@@ -45,9 +55,18 @@ namespace AstroSymbols
     /// </summary>
     public sealed class Confusion
     {
-        public readonly int[,] Counts = new int[Symbols.Count, Symbols.Count];
+        /// <summary>
+        /// Размер матрицы равен числу включённых классов (номер выхода сети)
+        /// </summary>
+        public readonly int[,] Counts;
         public int Total;
         public int Correct;
+
+        public Confusion()
+        {
+            int classes = Math.Max(1, Symbols.ActiveCount);
+            Counts = new int[classes, classes];
+        }
 
         public double Accuracy
         {
@@ -65,46 +84,52 @@ namespace AstroSymbols
         {
             ++Total;
             if (actual == predicted) ++Correct;
-            if (actual >= 0 && actual < Symbols.Count && predicted >= 0 && predicted < Symbols.Count)
+            int size = Counts.GetLength(0);
+            if (actual >= 0 && actual < size && predicted >= 0 && predicted < size)
                 ++Counts[actual, predicted];
         }
 
         /// <summary>
         /// Полнота по классу (сколько образов класса распознано верно)
         /// </summary>
-        public double Recall(int symbolClass)
+        public double Recall(int output)
         {
+            int size = Counts.GetLength(0);
+            if (output < 0 || output >= size) return 0.0;
             int total = 0;
-            int correct = Counts[symbolClass, symbolClass];
-            for (int i = 0; i < Symbols.Count; i++)
-                total += Counts[symbolClass, i];
+            int correct = Counts[output, output];
+            for (int i = 0; i < size; i++)
+                total += Counts[output, i];
             return total == 0 ? 0.0 : correct / (double)total;
         }
 
         /// <summary>
         /// Точность по классу (доля верных среди отнесённых к классу)
         /// </summary>
-        public double Precision(int symbolClass)
+        public double Precision(int output)
         {
+            int size = Counts.GetLength(0);
+            if (output < 0 || output >= size) return 0.0;
             int total = 0;
-            int correct = Counts[symbolClass, symbolClass];
-            for (int i = 0; i < Symbols.Count; i++)
-                total += Counts[i, symbolClass];
+            int correct = Counts[output, output];
+            for (int i = 0; i < size; i++)
+                total += Counts[i, output];
             return total == 0 ? 0.0 : correct / (double)total;
         }
 
         public string ToText()
         {
+            int size = Counts.GetLength(0);
             var text = new StringBuilder();
             text.AppendLine("Матрица ошибок (строка – истинный класс, столбец – ответ сети):");
             text.Append("            ");
-            for (int i = 0; i < Symbols.Count; i++)
+            for (int i = 0; i < size; i++)
                 text.Append($"{i,5}");
             text.AppendLine();
-            for (int i = 0; i < Symbols.Count; i++)
+            for (int i = 0; i < size; i++)
             {
-                text.Append($"{i} {Symbols.Name(i),-10}");
-                for (int j = 0; j < Symbols.Count; j++)
+                text.Append($"{i} {Symbols.ActiveName(i),-10}");
+                for (int j = 0; j < size; j++)
                     text.Append($"{Counts[i, j],5}");
                 text.AppendLine($"   полнота {Recall(i):P0}");
             }
@@ -151,7 +176,7 @@ namespace AstroSymbols
         }
 
         /// <summary>
-        /// Количество образов по классам
+        /// Количество образов по классам (индекс – номер символа, не выхода сети)
         /// </summary>
         public int[] Histogram()
         {
@@ -159,6 +184,17 @@ namespace AstroSymbols
             for (int i = 0; i < items.Count; i++)
                 ++histogram[items[i].Class];
             return histogram;
+        }
+
+        /// <summary>
+        /// Копия только тех образов, чьи классы включены в набор
+        /// </summary>
+        public Dataset FilterActive()
+        {
+            var result = new Dataset();
+            for (int i = 0; i < items.Count; i++)
+                if (Symbols.IsEnabled(items[i].Class)) result.Add(items[i]);
+            return result;
         }
 
         public void Shuffle(Random random)
@@ -191,6 +227,9 @@ namespace AstroSymbols
 
             for (int c = 0; c < Symbols.Count; c++)
             {
+                // Выключенные классы в обучение не попадают
+                if (!Symbols.IsEnabled(c)) continue;
+
                 List<Sample> list = byClass[c];
                 for (int i = list.Count - 1; i > 0; i--)
                 {
@@ -228,7 +267,9 @@ namespace AstroSymbols
             for (int i = 0; i < items.Count; i++)
             {
                 Sample sample = items[i];
-                confusion.Add(sample.Class, network.Predict(sample.Input));
+                int actual = sample.Output;
+                if (actual < 0) continue;
+                confusion.Add(actual, network.Predict(sample.Input));
             }
             stopwatch.Stop();
             milliseconds = stopwatch.Elapsed.TotalMilliseconds;
@@ -268,6 +309,8 @@ namespace AstroSymbols
                 if (classes != Symbols.Count)
                     throw new InvalidDataException(
                         $"Файл выборки содержит {classes} классов, ожидалось {Symbols.Count}");
+                // В файле всегда хранятся номера символов (0…9), поэтому выборка,
+                // собранная при другом наборе включённых классов, загружается как есть
                 int features = reader.ReadInt32();
                 if (features != FeatureExtractor.Count)
                     throw new InvalidDataException(

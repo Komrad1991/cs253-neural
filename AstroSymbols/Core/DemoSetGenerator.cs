@@ -72,7 +72,7 @@ namespace AstroSymbols
         }
 
         /// <summary>
-        /// Демонстрационная выборка: perClass образов каждого класса
+        /// Демонстрационная выборка: perClass образов каждого включённого класса
         /// </summary>
         public static Dataset Generate(ImageProcessor processor, int perClass, Random random,
             Action<int> progress = null)
@@ -83,8 +83,10 @@ namespace AstroSymbols
             int width = 640;
             int height = 480;
 
-            for (int symbol = 0; symbol < Symbols.Count; symbol++)
+            int[] active = Symbols.ActiveIndices();
+            for (int index = 0; index < active.Length; index++)
             {
+                int symbol = active[index];
                 int added = 0;
                 int attempts = 0;
                 int limit = perClass * 6 + 20;
@@ -108,7 +110,7 @@ namespace AstroSymbols
                     }
                 }
 
-                if (progress != null) progress(symbol + 1);
+                if (progress != null) progress(index + 1);
             }
 
             return dataset;

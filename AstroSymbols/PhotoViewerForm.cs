@@ -23,6 +23,7 @@ namespace AstroSymbols
         private readonly List<PhotoVariant> variants;
         private readonly List<Bitmap> owned = new List<Bitmap>();
         private readonly List<bool> populated = new List<bool>();
+        private readonly List<int> tabSymbols = new List<int>();
         private readonly TabControl tabs = new TabControl();
         private readonly Label header = new Label();
 
@@ -76,8 +77,9 @@ namespace AstroSymbols
         {
             tabs.TabPages.Clear();
             populated.Clear();
+            tabSymbols.Clear();
 
-            for (int symbol = 0; symbol < Symbols.Count; symbol++)
+            foreach (int symbol in Symbols.ActiveIndices())
             {
                 var page = new TabPage(string.Format("{0} {1}", Symbols.Signs[symbol], Symbols.Names[symbol]))
                 {
@@ -98,6 +100,7 @@ namespace AstroSymbols
                 page.Controls.Add(flow);
                 tabs.TabPages.Add(page);
                 populated.Add(false);
+                tabSymbols.Add(symbol);
             }
 
             if (tabs.TabPages.Count > 0)
@@ -114,7 +117,7 @@ namespace AstroSymbols
             var flow = page.Controls.Count > 0 ? page.Controls[0] as FlowLayoutPanel : null;
             if (flow == null) return;
 
-            int symbol = index;
+            int symbol = index < tabSymbols.Count ? tabSymbols[index] : index;
             flow.SuspendLayout();
 
             foreach (PhotoEntry entry in photoSet.Entries)

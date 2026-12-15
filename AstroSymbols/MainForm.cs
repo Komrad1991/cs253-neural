@@ -40,13 +40,23 @@ namespace AstroSymbols
 
         private Glyph lastGlyph;
         private float[] lastFeatures;
-        private double[] lastOutput;
+        private double[] lastOutputMlp;
+        private double[] lastOutputAccord;
+        private double lastMsMlp;
+        private double lastMsAccord;
 
         private bool trainedMlp;
         private bool trainedAccord;
+        private bool updatingClassList;
 
         private CancellationTokenSource trainingCts;
         private volatile bool training;
+        private volatile bool trainingBoth;
+        private int trainingEpochs;
+        private int epochMlp;
+        private int epochAccord;
+        private double errorMlp = double.NaN;
+        private double errorAccord = double.NaN;
         private int framePending;
 
         private Bitmap frameImage;
@@ -59,6 +69,7 @@ namespace AstroSymbols
         {
             InitializeComponent();
 
+            BuildClassList();
             BuildClassCombo();
             BuildNetworkCombo();
             WireEvents();
@@ -80,7 +91,14 @@ namespace AstroSymbols
             toolTip.SetToolTip(buttonPhotoSet, "Загрузить папку pictures и добавить в выборку только искажённые копии фотографий");
             toolTip.SetToolTip(buttonViewPhotos, "Показать фотографии и все искажённые варианты, на которых обучается сеть");
             toolTip.SetToolTip(pictureSensors, "Значения сенсоров для текущего образа");
-            toolTip.SetToolTip(pictureClasses, "Выходы сети по классам");
+            toolTip.SetToolTip(pictureClasses, "Выходы обеих сетей по классам: синий – самописная, оранжевый – Accord");
+            toolTip.SetToolTip(labelPredictedMlp, "Предсказание самописной сети (обратное распространение)");
+            toolTip.SetToolTip(labelPredictedAccord, "Предсказание библиотечной сети Accord.NET (RPROP)");
+            toolTip.SetToolTip(labelComparison, "Совпадают ли предсказания двух сетей на текущем кадре");
+            toolTip.SetToolTip(checkedListClasses, "Отметьте символы, на которых будет обучаться сеть. " +
+                                                   "Выходной слой равен числу отмеченных классов");
+            toolTip.SetToolTip(buttonClassesAll, "Включить все десять классов");
+            toolTip.SetToolTip(buttonClassesInvert, "Инвертировать набор классов");
 
             AppendLog("Сенсоров на входе сети: " + FeatureExtractor.Count);
             AppendLog("Структура по умолчанию: " + textStructure.Text + " (сенсорный, два скрытых, выходной)");
@@ -135,8 +153,24 @@ namespace AstroSymbols
             buttonSaveWeights.Click += ButtonSaveWeights_Click;
             buttonLoadWeights.Click += ButtonLoadWeights_Click;
 
+            checkedListClasses.ItemCheck += CheckedListClasses_ItemCheck;
+            buttonClassesAll.Click += (s, e) => ApplyClassSelection(AllClasses());
+            buttonClassesInvert.Click += (s, e) =>
+            {
+                var flags = new bool[Symbols.Count];
+                for (int i = 0; i < Symbols.Count; i++) flags[i] = !Symbols.IsEnabled(i);
+                ApplyClassSelection(flags);
+            };
+
             pictureSensors.SizeChanged += (s, e) => RedrawSensorChart();
             pictureClasses.SizeChanged += (s, e) => RedrawClassChart();
+        }
+
+        private static bool[] AllClasses()
+        {
+            var flags = new bool[Symbols.Count];
+            for (int i = 0; i < Symbols.Count; i++) flags[i] = true;
+            return flags;
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -182,12 +216,121 @@ namespace AstroSymbols
             comboNetwork.SelectedIndex = 0;
         }
 
+        /// <summary>
+        /// Пункт списка классов: хранит номер символа, а не позицию в списке
+        /// </summary>
+        private sealed class ClassItem
+        {
+            public readonly int Symbol;
+
+            public ClassItem(int symbol)
+            {
+                Symbol = symbol;
+            }
+
+            public override string ToString()
+            {
+                return $"{Symbols.Signs[Symbol]}  {Symbols.Names[Symbol]}";
+            }
+        }
+
+        /// <summary>
+        /// Список классов для обучения: отметка = класс участвует в обучении
+        /// </summary>
+        private void BuildClassList()
+        {
+            // Добавление пункта с отметкой поднимает ItemCheck – на время перестройки его гасим
+            updatingClassList = true;
+            try
+            {
+                checkedListClasses.Items.Clear();
+                for (int i = 0; i < Symbols.Count; i++)
+                    checkedListClasses.Items.Add($"{Symbols.Signs[i]}  {Symbols.Names[i]}", Symbols.IsEnabled(i));
+            }
+            finally
+            {
+                updatingClassList = false;
+            }
+        }
+
         private void BuildClassCombo()
         {
+            int previous = comboClass.SelectedItem is ClassItem ? ((ClassItem)comboClass.SelectedItem).Symbol : -1;
+
             comboClass.Items.Clear();
-            for (int i = 0; i < Symbols.Count; i++)
-                comboClass.Items.Add($"{Symbols.Signs[i]}  {Symbols.Names[i]}");
-            comboClass.SelectedIndex = 0;
+            foreach (int symbol in Symbols.ActiveIndices())
+                comboClass.Items.Add(new ClassItem(symbol));
+
+            int index = 0;
+            for (int i = 0; i < comboClass.Items.Count; i++)
+                if (((ClassItem)comboClass.Items[i]).Symbol == previous) index = i;
+            if (comboClass.Items.Count > 0) comboClass.SelectedIndex = index;
+        }
+
+        /// <summary>
+        /// Отметка класса в списке: набор классов меняется, сети пересоздаются
+        /// </summary>
+        private void CheckedListClasses_ItemCheck(object sender, ItemCheckEventArgs e)
+        {
+            if (updatingClassList) return;
+            if (e.Index < 0 || e.Index >= Symbols.Count) return;
+
+            bool value = e.NewValue == CheckState.Checked;
+            if (!value && Symbols.ActiveCount <= 1)
+            {
+                e.NewValue = CheckState.Checked;
+                AppendLog("Должен остаться хотя бы один класс");
+                return;
+            }
+
+            var flags = new bool[Symbols.Count];
+            for (int i = 0; i < Symbols.Count; i++) flags[i] = Symbols.IsEnabled(i);
+            flags[e.Index] = value;
+
+            // Отметка ещё не применена к списку – переносим изменение в набор классов
+            if (IsHandleCreated) BeginInvoke(new Action(() => ApplyClassSelection(flags)));
+            else ApplyClassSelection(flags);
+        }
+
+        /// <summary>
+        /// Применение нового набора классов: пересоздание сетей и обновление интерфейса
+        /// </summary>
+        private void ApplyClassSelection(bool[] flags)
+        {
+            if (training)
+            {
+                AppendLog("Идёт обучение – набор классов изменить нельзя");
+                BuildClassList();
+                return;
+            }
+
+            if (flags != null)
+            {
+                for (int i = 0; i < Symbols.Count; i++)
+                    Symbols.SetEnabled(i, flags[i]);
+            }
+
+            BuildClassList();
+            BuildClassCombo();
+
+            int classes = Symbols.ActiveCount;
+            textStructure.Text = $"{FeatureExtractor.Count};64;24;{classes}";
+
+            // Число выходов изменилось – старые веса больше не подходят
+            EnsureNetworks(false);
+            lastOutputMlp = null;
+            lastOutputAccord = null;
+            ShowPrediction(labelPredictedMlp, mlp, null, false);
+            ShowPrediction(labelPredictedAccord, accord, null, false);
+            labelComparison.Text = "набор классов изменён – сети пересозданы";
+            labelComparison.ForeColor = Color.DimGray;
+            labelTop3Mlp.Text = "—";
+            labelTop3Accord.Text = "—";
+            UpdateClassChart(null, null);
+            RefreshStatistics();
+
+            AppendLog($"Классы для обучения ({classes}): " +
+                      string.Join(", ", Symbols.ActiveIndices().Select(i => Symbols.Names[i])));
         }
 
         private void EnumerateCameras()
@@ -297,8 +440,10 @@ namespace AstroSymbols
 
             ProcessResult result = null;
             float[] features = null;
-            double[] output = null;
-            double computeMs = 0;
+            double[] outputMlp = null;
+            double[] outputAccord = null;
+            double msMlp = 0;
+            double msAccord = 0;
             string error = null;
 
             try
@@ -307,13 +452,26 @@ namespace AstroSymbols
                 if (result.Found)
                 {
                     features = FeatureExtractor.Extract(result.Glyph);
-                    NetworkBase network = activeNetwork;
-                    if (network != null)
+
+                    // Обе сети считаются на каждом кадре: результат показывается рядом,
+                    // чтобы реализации можно было сравнивать в реальном времени
+                    MlpNetwork mlpNetwork = mlp;
+                    AccordNetwork accordNetwork = accord;
+
+                    if (mlpNetwork != null)
                     {
                         var watch = Stopwatch.StartNew();
-                        output = network.Compute(features);
+                        outputMlp = mlpNetwork.Compute(features);
                         watch.Stop();
-                        computeMs = watch.Elapsed.TotalMilliseconds;
+                        msMlp = watch.Elapsed.TotalMilliseconds;
+                    }
+
+                    if (accordNetwork != null)
+                    {
+                        var watch = Stopwatch.StartNew();
+                        outputAccord = accordNetwork.Compute(features);
+                        watch.Stop();
+                        msAccord = watch.Elapsed.TotalMilliseconds;
                     }
                 }
             }
@@ -329,7 +487,8 @@ namespace AstroSymbols
 
             try
             {
-                BeginInvoke(new Action(() => ApplyFrame(result, features, output, computeMs, error)));
+                BeginInvoke(new Action(() => ApplyFrame(result, features, outputMlp, msMlp, outputAccord, msAccord,
+                    error)));
             }
             catch (Exception)
             {
@@ -337,8 +496,8 @@ namespace AstroSymbols
             }
         }
 
-        private void ApplyFrame(ProcessResult result, float[] features, double[] output, double computeMs,
-            string error)
+        private void ApplyFrame(ProcessResult result, float[] features, double[] outputMlp, double msMlp,
+            double[] outputAccord, double msAccord, string error)
         {
             if (result == null)
             {
@@ -357,51 +516,117 @@ namespace AstroSymbols
             {
                 lastGlyph = null;
                 lastFeatures = null;
-                lastOutput = null;
+                lastOutputMlp = null;
+                lastOutputAccord = null;
                 SwapImage(pictureGlyph, ref glyphImage, null);
-                labelPredicted.Text = "образ не найден";
-                labelPredicted.ForeColor = Color.DimGray;
-                labelTop3.Text = "—";
+                ShowPrediction(labelPredictedMlp, mlp, null, false);
+                ShowPrediction(labelPredictedAccord, accord, null, false);
+                labelComparison.Text = "образ не найден";
+                labelComparison.ForeColor = Color.DimGray;
+                labelTop3Mlp.Text = "—";
+                labelTop3Accord.Text = "—";
                 labelTiming.Text = "—";
-                UpdateClassChart(null);
+                UpdateClassChart(null, null);
                 result.Dispose();
                 return;
             }
 
             lastGlyph = result.Glyph;
             lastFeatures = features;
-            lastOutput = output;
+            lastOutputMlp = outputMlp;
+            lastOutputAccord = outputAccord;
+            lastMsMlp = msMlp;
+            lastMsAccord = msAccord;
             result.Dispose();
 
             SwapImage(pictureGlyph, ref glyphImage, lastGlyph.ToBitmap());
-            UpdateClassChart(output);
+            UpdateClassChart(outputMlp, outputAccord);
 
             if (features != null) UpdateSensorChart(features);
 
-            if (output == null || output.Length != Symbols.Count)
+            ShowPrediction(labelPredictedMlp, mlp, outputMlp, trainedMlp);
+            ShowPrediction(labelPredictedAccord, accord, outputAccord, trainedAccord);
+
+            labelTop3Mlp.Text = Top3(outputMlp);
+            labelTop3Accord.Text = Top3(outputAccord);
+
+            UpdateComparison(outputMlp, outputAccord);
+
+            var timing = new StringBuilder();
+            timing.Append($"самописная: {msMlp:F3} мс");
+            timing.Append($" · Accord: {msAccord:F3} мс");
+            if (features != null) timing.Append($" · сенсоров {features.Length}");
+            if (mlp != null) timing.Append($" · структура {mlp.StructureText}");
+            labelTiming.Text = timing.ToString();
+        }
+
+        /// <summary>
+        /// Предсказание одной сети в свою метку
+        /// </summary>
+        private static void ShowPrediction(Label label, NetworkBase network, double[] output, bool trained)
+        {
+            if (label == null) return;
+
+            if (network == null)
             {
-                labelPredicted.Text = "сеть не готова";
-                labelPredicted.ForeColor = Color.DimGray;
-                labelTop3.Text = "—";
-                labelTiming.Text = "—";
+                label.Text = "сеть не создана";
+                label.ForeColor = Color.DimGray;
+                return;
+            }
+
+            if (output == null || output.Length != Symbols.ActiveCount)
+            {
+                label.Text = "сеть не готова";
+                label.ForeColor = Color.DimGray;
                 return;
             }
 
             int best = NetworkBase.ArgMax(output);
-            bool trained = IsTrained(activeNetwork);
-            labelPredicted.Text = trained
-                ? $"{Symbols.Signs[best]}  {Symbols.Name(best)}   ({output[best]:P0})"
-                : $"{Symbols.Signs[best]}  {Symbols.Name(best)}   — сеть не обучена";
-            labelPredicted.ForeColor = trained ? Color.FromArgb(0, 110, 60) : Color.DimGray;
+            label.Text = trained
+                ? $"{Symbols.ActiveSign(best)}  {Symbols.ActiveName(best)}   ({output[best]:P0})"
+                : $"{Symbols.ActiveSign(best)}  {Symbols.ActiveName(best)}   — сеть не обучена";
+            label.ForeColor = trained ? Color.FromArgb(0, 110, 60) : Color.DimGray;
+        }
+
+        private static string Top3(double[] output)
+        {
+            if (output == null || output.Length != Symbols.ActiveCount) return "—";
 
             var order = Enumerable.Range(0, output.Length)
                 .OrderByDescending(i => output[i])
                 .Take(3)
-                .Select(i => $"{Symbols.Signs[i]} {Symbols.Names[i]} — {output[i]:F3}");
-            labelTop3.Text = string.Join(Environment.NewLine, order);
+                .Select(i => $"{Symbols.ActiveSign(i)} {Symbols.ActiveName(i)} — {output[i]:F3}");
+            return string.Join(Environment.NewLine, order);
+        }
 
-            labelTiming.Text = $"прямой проход {computeMs:F3} мс" + Environment.NewLine +
-                               $"сенсоров {features.Length} · структура {activeNetwork.StructureText}";
+        /// <summary>
+        /// Строка сравнения: совпали ли предсказания двух сетей
+        /// </summary>
+        private void UpdateComparison(double[] outputMlp, double[] outputAccord)
+        {
+            if (outputMlp == null || outputAccord == null
+                || outputMlp.Length != Symbols.ActiveCount || outputAccord.Length != Symbols.ActiveCount)
+            {
+                labelComparison.Text = "сравнение недоступно – сеть не готова";
+                labelComparison.ForeColor = Color.DimGray;
+                return;
+            }
+
+            int bestMlp = NetworkBase.ArgMax(outputMlp);
+            int bestAccord = NetworkBase.ArgMax(outputAccord);
+
+            if (bestMlp == bestAccord)
+            {
+                labelComparison.Text = $"✔ сети согласны: {Symbols.ActiveSign(bestMlp)} {Symbols.ActiveName(bestMlp)}";
+                labelComparison.ForeColor = Color.FromArgb(0, 110, 60);
+            }
+            else
+            {
+                labelComparison.Text = $"✖ сети расходятся: самописная – {Symbols.ActiveSign(bestMlp)} " +
+                                       $"{Symbols.ActiveName(bestMlp)}, Accord – {Symbols.ActiveSign(bestAccord)} " +
+                                       $"{Symbols.ActiveName(bestAccord)}";
+                labelComparison.ForeColor = Color.FromArgb(190, 90, 20);
+            }
         }
 
         private void UiTimer_Tick(object sender, EventArgs e)
@@ -483,9 +708,9 @@ namespace AstroSymbols
                 return false;
             }
 
-            if (values[3] != Symbols.Count)
+            if (values[3] != Symbols.ActiveCount)
             {
-                AppendLog($"Выходной слой должен быть равен числу классов ({Symbols.Count})");
+                AppendLog($"Выходной слой должен быть равен числу включённых классов ({Symbols.ActiveCount})");
                 return false;
             }
 
@@ -545,16 +770,19 @@ namespace AstroSymbols
 
             if (!EnsureNetworks(false)) return;
 
-            if (dataset.Count < Symbols.Count)
+            // Обучение идёт только на включённых классах: выключенные образы в выборке не мешают
+            Dataset active = dataset.FilterActive();
+            if (active.Count < Symbols.ActiveCount)
             {
-                AppendLog("Слишком мало образов в выборке – соберите данные или нажмите «Демо-выборка»");
+                AppendLog($"Слишком мало образов включённых классов ({active.Count} на {Symbols.ActiveCount} классов) – " +
+                          "соберите данные или нажмите «Демо-выборка»");
                 return;
             }
 
             int epochs = (int)numericEpochs.Value;
             bool parallel = checkParallel.Checked;
 
-            dataset.Split(new Random(12345), 0.8, out trainSet, out testSet);
+            active.Split(new Random(12345), 0.8, out trainSet, out testSet);
             if (trainSet.Count == 0 || testSet.Count == 0)
             {
                 AppendLog("Не удалось разделить выборку на обучающую и контрольную части");
@@ -567,52 +795,51 @@ namespace AstroSymbols
                 ? new NetworkBase[] { mlp, accord }
                 : new NetworkBase[] { activeNetwork };
 
-            AppendLog($"Обучение: {networks.Length} сеть(ей), {epochs} эпох, " +
+            AppendLog($"Обучение: {networks.Length} сеть(ей), классов {Symbols.ActiveCount}, {epochs} эпох, " +
                       $"обучающая часть {trainSet.Count}, контрольная {testSet.Count}, " +
-                      $"потоков {(parallel ? numericThreads.Value.ToString() : "1")}");
+                      $"потоков {(parallel ? numericThreads.Value.ToString() : "1")}" +
+                      (networks.Length > 1 ? " · сети обучаются одновременно" : string.Empty));
 
             training = true;
+            trainingBoth = networks.Length > 1;
+            trainingEpochs = epochs;
+            epochMlp = 0;
+            epochAccord = 0;
+            errorMlp = double.NaN;
+            errorAccord = double.NaN;
+
             trainingCts = new CancellationTokenSource();
             CancellationToken token = trainingCts.Token;
             SetTrainingState(true);
             progressTrain.Maximum = epochs;
             progressTrain.Value = 0;
+            progressTrainAccord.Maximum = epochs;
+            progressTrainAccord.Value = 0;
+            progressTrainAccord.Visible = trainingBoth;
+            UpdateProgressText();
 
             var report = new StringBuilder();
-            bool cancelled = false;
+            int cancelledCount = 0;
 
             Task.Run(() =>
             {
+                // Обе сети обучаются одновременно, каждая в своём потоке:
+                // сравнение имеет смысл, когда реализации видят одни и те же данные
+                var tasks = new List<Task>();
                 foreach (NetworkBase network in networks)
                 {
-                    network.Reset();
-                    SetTrained(network, false);
-                    ReportTrainingStart(network, epochs);
+                    NetworkBase current = network;
+                    tasks.Add(Task.Run(() => TrainNetwork(current, epochs, parallel, token, report,
+                        () => Interlocked.Increment(ref cancelledCount)), token));
+                }
 
-                    for (int epoch = 1; epoch <= epochs; epoch++)
-                    {
-                        if (token.IsCancellationRequested)
-                        {
-                            cancelled = true;
-                            break;
-                        }
-
-                        double error = network.TrainEpoch(trainSet.Items, parallel);
-                        ReportTrainingEpoch(network, epoch, epochs, error);
-                    }
-
-                    if (cancelled) break;
-
-                    SetTrained(network, true);
-
-                    double milliseconds;
-                    Confusion confusion = testSet.Test(network, out milliseconds);
-                    report.AppendLine($"{network.Name}  [{network.StructureText}]");
-                    report.AppendLine($"  эпох: {network.EpochsTrained}, время обучения: " +
-                                      $"{network.TotalTrainMilliseconds} мс, ошибка {network.BestEpochError:F5}");
-                    report.AppendLine($"  контрольная выборка: {confusion.Accuracy:P1} " +
-                                      $"({confusion.Correct}/{confusion.Total}), прямой проход {milliseconds:F2} мс");
-                    report.AppendLine(confusion.ToText());
+                try
+                {
+                    Task.WaitAll(tasks.ToArray());
+                }
+                catch (AggregateException)
+                {
+                    // Отмена – не ошибка: состояние обучения уже отражено в отчёте
                 }
             }, token).ContinueWith(_ =>
             {
@@ -621,14 +848,54 @@ namespace AstroSymbols
                     training = false;
                     SetTrainingState(false);
                     progressTrain.Value = 0;
+                    progressTrainAccord.Value = 0;
+                    progressTrainAccord.Visible = false;
                     labelProgress.Text = "—";
 
-                    if (cancelled) AppendLog("Обучение прервано пользователем");
+                    if (cancelledCount > 0) AppendLog("Обучение прервано пользователем");
                     if (report.Length > 0) AppendLog(report.ToString().TrimEnd());
                     RefreshStatistics();
                     statusLabel.Text = "Обучение завершено";
                 });
             });
+        }
+
+        /// <summary>
+        /// Обучение одной сети: сброс весов, эпохи, проверка на контрольной выборке
+        /// </summary>
+        private void TrainNetwork(NetworkBase network, int epochs, bool parallel, CancellationToken token,
+            StringBuilder report, Action onCancelled)
+        {
+            network.Reset();
+            SetTrained(network, false);
+            ReportTrainingStart(network, epochs);
+
+            for (int epoch = 1; epoch <= epochs; epoch++)
+            {
+                if (token.IsCancellationRequested)
+                {
+                    onCancelled();
+                    return;
+                }
+
+                double error = network.TrainEpoch(trainSet.Items, parallel);
+                ReportTrainingEpoch(network, epoch, epochs, error);
+            }
+
+            SetTrained(network, true);
+
+            double milliseconds;
+            Confusion confusion = testSet.Test(network, out milliseconds);
+
+            lock (report)
+            {
+                report.AppendLine($"{network.Name}  [{network.StructureText}]");
+                report.AppendLine($"  эпох: {network.EpochsTrained}, время обучения: " +
+                                  $"{network.TotalTrainMilliseconds} мс, ошибка {network.BestEpochError:F5}");
+                report.AppendLine($"  контрольная выборка: {confusion.Accuracy:P1} " +
+                                  $"({confusion.Correct}/{confusion.Total}), прямой проход {milliseconds:F2} мс");
+                report.AppendLine(confusion.ToText());
+            }
         }
 
         private void StopTraining()
@@ -652,15 +919,31 @@ namespace AstroSymbols
             buttonStopTrain.Enabled = busy;
             textStructure.Enabled = !busy;
             comboNetwork.Enabled = !busy;
+            checkedListClasses.Enabled = !busy;
+            buttonClassesAll.Enabled = !busy;
+            buttonClassesInvert.Enabled = !busy;
         }
 
         private void ReportTrainingStart(NetworkBase network, int epochs)
         {
             RunOnUi(() =>
             {
-                progressTrain.Maximum = epochs;
-                progressTrain.Value = 0;
-                labelProgress.Text = $"{ShortName(network)} · 0/{epochs}";
+                if (network is MlpNetwork)
+                {
+                    progressTrain.Maximum = epochs;
+                    progressTrain.Value = 0;
+                    epochMlp = 0;
+                    errorMlp = double.NaN;
+                }
+                else
+                {
+                    progressTrainAccord.Maximum = epochs;
+                    progressTrainAccord.Value = 0;
+                    epochAccord = 0;
+                    errorAccord = double.NaN;
+                }
+
+                UpdateProgressText();
                 AppendLog($"--- {network.Name} [{network.StructureText}], эпох: {epochs} ---");
             });
         }
@@ -672,10 +955,51 @@ namespace AstroSymbols
 
             RunOnUi(() =>
             {
-                progressTrain.Value = Math.Min(epoch, progressTrain.Maximum);
-                labelProgress.Text = $"{ShortName(network)} · эпоха {epoch}/{epochs} · ошибка {error:F5}";
+                if (network is MlpNetwork)
+                {
+                    epochMlp = epoch;
+                    errorMlp = error;
+                    progressTrain.Value = Math.Min(epoch, progressTrain.Maximum);
+                }
+                else
+                {
+                    epochAccord = epoch;
+                    errorAccord = error;
+                    progressTrainAccord.Value = Math.Min(epoch, progressTrainAccord.Maximum);
+                }
+
+                UpdateProgressText();
                 AppendLog($"{ShortName(network)}: эпоха {epoch}/{epochs}, ошибка {error:F5}");
             });
+        }
+
+        /// <summary>
+        /// Строка прогресса: при одновременном обучении показываются обе сети
+        /// </summary>
+        private void UpdateProgressText()
+        {
+            if (trainingBoth)
+            {
+                labelProgress.Text = $"самописная {epochMlp}/{trainingEpochs} · ошибка {FormatError(errorMlp)}" +
+                                     $"   |   Accord {epochAccord}/{trainingEpochs} · ошибка {FormatError(errorAccord)}";
+                return;
+            }
+
+            NetworkBase network = activeNetwork;
+            if (network == null)
+            {
+                labelProgress.Text = "—";
+                return;
+            }
+
+            bool isMlp = network is MlpNetwork;
+            labelProgress.Text = $"{ShortName(network)} · эпоха {(isMlp ? epochMlp : epochAccord)}/{trainingEpochs}" +
+                                 $" · ошибка {FormatError(isMlp ? errorMlp : errorAccord)}";
+        }
+
+        private static string FormatError(double error)
+        {
+            return double.IsNaN(error) ? "—" : error.ToString("F5");
         }
 
         private static string ShortName(NetworkBase network)
@@ -692,15 +1016,20 @@ namespace AstroSymbols
                 return;
             }
 
-            NetworkBase network = activeNetwork;
             Dataset target = testSet != null && testSet.Count > 0 ? testSet : dataset;
 
-            double milliseconds;
-            Confusion confusion = target.Test(network, out milliseconds);
-            AppendLog($"{network.Name}  [{network.StructureText}]");
-            AppendLog($"  проверка на {target.Count} образах: {confusion.Accuracy:P1} " +
-                      $"({confusion.Correct}/{confusion.Total}), прямой проход {milliseconds:F2} мс");
-            AppendLog(confusion.ToText());
+            // Проверяются обе сети: смысл сравнения – увидеть их рядом на одной выборке
+            foreach (NetworkBase network in new NetworkBase[] { mlp, accord })
+            {
+                if (network == null) continue;
+
+                double milliseconds;
+                Confusion confusion = target.Test(network, out milliseconds);
+                AppendLog($"{network.Name}  [{network.StructureText}]");
+                AppendLog($"  проверка на {target.Count} образах: {confusion.Accuracy:P1} " +
+                          $"({confusion.Correct}/{confusion.Total}), прямой проход {milliseconds:F2} мс");
+                AppendLog(confusion.ToText());
+            }
         }
 
         #endregion
@@ -715,12 +1044,14 @@ namespace AstroSymbols
                 return;
             }
 
-            int symbolClass = comboClass.SelectedIndex;
-            if (symbolClass < 0 || symbolClass >= Symbols.Count)
+            var selected = comboClass.SelectedItem as ClassItem;
+            if (selected == null)
             {
                 AppendLog("Не выбран класс образа");
                 return;
             }
+
+            int symbolClass = selected.Symbol;
 
             dataset.Add(new Sample(lastFeatures, symbolClass, "камера"));
             int added = 1;
@@ -753,8 +1084,8 @@ namespace AstroSymbols
             Task.Run(() =>
             {
                 Dataset generated = DemoSetGenerator.Generate(demoProcessor, perClass, new Random(seed),
-                    symbol => RunOnUi(() =>
-                        statusLabel.Text = $"Генерация выборки: класс {symbol}/{Symbols.Count}"));
+                    done => RunOnUi(() =>
+                        statusLabel.Text = $"Генерация выборки: класс {done}/{Symbols.ActiveCount}"));
 
                 RunOnUi(() =>
                 {
@@ -932,6 +1263,8 @@ namespace AstroSymbols
                 catch (Exception ex)
                 {
                     AppendLog("Ошибка загрузки весов: " + ex.Message);
+                    AppendLog($"Файл весов должен соответствовать текущему набору классов " +
+                              $"({Symbols.ActiveCount} выходов, структура {network.StructureText}).");
                 }
             }
         }
@@ -940,12 +1273,16 @@ namespace AstroSymbols
         {
             int[] histogram = dataset.Histogram();
             var text = new StringBuilder();
-            text.Append($"Образов: {dataset.Count}");
+            text.Append($"Образов: {dataset.Count}   классов: {Symbols.ActiveCount}");
             if (dataset.Count > 0)
             {
                 text.Append("   ");
                 for (int i = 0; i < histogram.Length; i++)
-                    text.Append($"{Symbols.Signs[i]}{histogram[i]}  ");
+                {
+                    // Выключенные классы показываются в скобках – их образы в обучение не идут
+                    if (Symbols.IsEnabled(i)) text.Append($"{Symbols.Signs[i]}{histogram[i]}  ");
+                    else if (histogram[i] > 0) text.Append($"({Symbols.Signs[i]}{histogram[i]})  ");
+                }
             }
 
             labelStatistics.Text = text.ToString();
@@ -970,7 +1307,7 @@ namespace AstroSymbols
 
         #region Отрисовка
 
-        private void UpdateClassChart(double[] output)
+        private void UpdateClassChart(double[] outputMlp, double[] outputAccord)
         {
             int width = Math.Max(260, pictureClasses.ClientSize.Width);
             int height = Math.Max(140, pictureClasses.ClientSize.Height);
@@ -982,41 +1319,74 @@ namespace AstroSymbols
                 graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
-                int best = output == null ? -1 : NetworkBase.ArgMax(output);
-                int rowHeight = Math.Max(12, (height - 10) / Symbols.Count);
+                int bestMlp = outputMlp == null ? -1 : NetworkBase.ArgMax(outputMlp);
+                int bestAccord = outputAccord == null ? -1 : NetworkBase.ArgMax(outputAccord);
+
+                int classes = Math.Max(1, Symbols.ActiveCount);
+                int legendHeight = 16;
+                int rowHeight = Math.Max(12, (height - 10 - legendHeight) / classes);
                 int labelWidth = Math.Min(180, Math.Max(90, width / 3));
                 int valueWidth = 52;
 
                 using (var font = new Font("Segoe UI", 8.5f))
                 using (var boldFont = new Font("Segoe UI", 8.5f, FontStyle.Bold))
+                using (var legendFont = new Font("Segoe UI", 7.5f))
                 using (var grayBrush = new SolidBrush(Color.Gainsboro))
-                using (var barBrush = new SolidBrush(Color.FromArgb(70, 130, 190)))
-                using (var bestBrush = new SolidBrush(Color.FromArgb(0, 130, 70)))
+                using (var mlpBrush = new SolidBrush(Color.FromArgb(70, 130, 190)))
+                using (var accordBrush = new SolidBrush(Color.FromArgb(225, 150, 60)))
                 using (var textBrush = new SolidBrush(Color.Black))
+                using (var legendBrush = new SolidBrush(Color.DimGray))
                 using (var pen = new Pen(Color.FromArgb(210, 210, 210)))
                 {
-                    for (int i = 0; i < Symbols.Count; i++)
+                    for (int i = 0; i < classes; i++)
                     {
                         int y = 4 + i * rowHeight;
-                        if (y + rowHeight > height) break;
+                        if (y + rowHeight > height - legendHeight) break;
 
-                        double value = output == null ? 0.0 : Math.Max(0.0, Math.Min(1.0, output[i]));
                         int barLeft = labelWidth + 4;
                         int barRight = width - valueWidth - 6;
                         int barWidth = Math.Max(10, barRight - barLeft);
 
                         graphics.FillRectangle(grayBrush, barLeft, y + 2, barWidth, rowHeight - 5);
-                        int filled = (int)Math.Round(barWidth * value);
-                        if (filled > 0)
-                            graphics.FillRectangle(i == best ? bestBrush : barBrush, barLeft, y + 2, filled,
-                                rowHeight - 5);
 
-                        string caption = $"{Symbols.Signs[i]} {Symbols.Names[i]}";
-                        graphics.DrawString(caption, i == best ? boldFont : font, textBrush, 2, y);
+                        // Две серии в одной строке: сверху полоса самописной сети,
+                        // снизу – Accord, чтобы расхождение было видно сразу
+                        int half = Math.Max(2, (rowHeight - 5) / 2);
+                        if (outputMlp != null)
+                        {
+                            double value = Math.Max(0.0, Math.Min(1.0, outputMlp[i]));
+                            int filled = (int)Math.Round(barWidth * value);
+                            if (filled > 0)
+                                graphics.FillRectangle(mlpBrush, barLeft, y + 2, filled, half);
+                        }
 
-                        if (output != null)
-                            graphics.DrawString(value.ToString("F3"), font, textBrush, barRight + 4, y);
+                        if (outputAccord != null)
+                        {
+                            double value = Math.Max(0.0, Math.Min(1.0, outputAccord[i]));
+                            int filled = (int)Math.Round(barWidth * value);
+                            if (filled > 0)
+                                graphics.FillRectangle(accordBrush, barLeft, y + 2 + half, filled,
+                                    Math.Max(1, rowHeight - 5 - half));
+                        }
+
+                        bool best = i == bestMlp || i == bestAccord;
+                        string caption = $"{Symbols.ActiveSign(i)} {Symbols.ActiveName(i)}";
+                        graphics.DrawString(caption, best ? boldFont : font, textBrush, 2, y);
+
+                        string values = string.Empty;
+                        if (outputMlp != null) values += outputMlp[i].ToString("F2");
+                        if (outputAccord != null)
+                            values += (values.Length > 0 ? " / " : string.Empty) + outputAccord[i].ToString("F2");
+                        if (values.Length > 0)
+                            graphics.DrawString(values, font, textBrush, barRight + 4, y);
                     }
+
+                    // Легенда серий
+                    int legendY = height - legendHeight + 2;
+                    graphics.FillRectangle(mlpBrush, 2, legendY + 2, 10, 8);
+                    graphics.DrawString("самописная", legendFont, legendBrush, 15, legendY);
+                    graphics.FillRectangle(accordBrush, 82, legendY + 2, 10, 8);
+                    graphics.DrawString("Accord", legendFont, legendBrush, 95, legendY);
 
                     graphics.DrawLine(pen, 0, height - 1, width, height - 1);
                 }
@@ -1028,7 +1398,7 @@ namespace AstroSymbols
         private void RedrawClassChart()
         {
             if (classImage == null) return;
-            UpdateClassChart(lastOutput);
+            UpdateClassChart(lastOutputMlp, lastOutputAccord);
         }
 
         private void UpdateSensorChart(float[] features)
