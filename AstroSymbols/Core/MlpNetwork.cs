@@ -19,6 +19,11 @@ namespace AstroSymbols
         private readonly double[][,] weights;
         private readonly double[][] biases;
 
+        // Инерция должна жить между эпохами: если обнулять её на каждой эпохе,
+        // шаг обучения «сбрасывается» и веса начинают колебаться вместо сходимости
+        private readonly double[][,] previousWeightUpdates;
+        private readonly double[][] previousBiasUpdates;
+
         private readonly Random random = new Random();
         private readonly Stopwatch stopwatch = new Stopwatch();
 
@@ -27,12 +32,14 @@ namespace AstroSymbols
             layersCount = Structure.Length - 1;
             weights = new double[layersCount][,];
             biases = new double[layersCount][];
+            previousWeightUpdates = new double[layersCount][,];
+            previousBiasUpdates = new double[layersCount][];
             Allocate();
             Reset();
         }
 
         /// <summary>Скорость обучения</summary>
-        public double LearningRate { get; set; } = 0.25;
+        public double LearningRate { get; set; } = 0.1;
 
         /// <summary>Коэффициент инерции</summary>
         public double Momentum { get; set; } = 0.9;
@@ -46,6 +53,8 @@ namespace AstroSymbols
             {
                 weights[l] = new double[Structure[l + 1], Structure[l]];
                 biases[l] = new double[Structure[l + 1]];
+                previousWeightUpdates[l] = new double[Structure[l + 1], Structure[l]];
+                previousBiasUpdates[l] = new double[Structure[l + 1]];
             }
         }
 
@@ -61,8 +70,12 @@ namespace AstroSymbols
                 for (int i = 0; i < neuronsCount; i++)
                 {
                     for (int j = 0; j < inputsCount; j++)
+                    {
                         weights[l][i, j] = (random.NextDouble() * 2.0 - 1.0) * limit;
+                        previousWeightUpdates[l][i, j] = 0.0;
+                    }
                     biases[l][i] = 0.0;
+                    previousBiasUpdates[l][i] = 0.0;
                 }
             }
 
@@ -87,8 +100,6 @@ namespace AstroSymbols
                 workspaces[w] = new Workspace(Structure, layersCount);
 
             var accumulated = new Gradient(Structure, layersCount);
-            var previousWeightUpdates = CreateZeroLike(weights);
-            var previousBiasUpdates = CreateZeroLike(biases);
 
             // Перемешивание образов на каждой эпохе – иначе порядок классов начнёт влиять на веса
             int count = samples.Count;
@@ -348,22 +359,6 @@ namespace AstroSymbols
             for (int l = 0; l <= layersCount; l++)
                 activations[l] = new double[Structure[l]];
             return activations;
-        }
-
-        private static double[][,] CreateZeroLike(double[][,] source)
-        {
-            var result = new double[source.Length][,];
-            for (int l = 0; l < source.Length; l++)
-                result[l] = new double[source[l].GetLength(0), source[l].GetLength(1)];
-            return result;
-        }
-
-        private static double[][] CreateZeroLike(double[][] source)
-        {
-            var result = new double[source.Length][];
-            for (int l = 0; l < source.Length; l++)
-                result[l] = new double[source[l].Length];
-            return result;
         }
 
         public override void Save(string path)

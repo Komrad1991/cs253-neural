@@ -19,6 +19,13 @@ namespace AstroSymbols
         private const int CellWidth = 148;
         private const int CellHeight = 178;
 
+        /// <summary>
+        /// Предел ячеек на вкладке: каждая ячейка – три окна и картинка, а на процесс
+        /// приходится ограниченное число дескрипторов. Без предела вкладка с сотнями
+        /// вариантов исчерпывает их и окно перестаёт создаваться.
+        /// </summary>
+        private const int MaxCellsPerTab = 240;
+
         private readonly PhotoSet photoSet;
         private readonly List<PhotoVariant> variants;
         private readonly List<Bitmap> owned = new List<Bitmap>();
@@ -26,6 +33,10 @@ namespace AstroSymbols
         private readonly List<int> tabSymbols = new List<int>();
         private readonly TabControl tabs = new TabControl();
         private readonly Label header = new Label();
+        private readonly Font captionFont = new Font("Segoe UI", 7.5F);
+
+        /// <summary>Содержимое вкладок строится только после создания окна</summary>
+        private bool ready;
 
         public PhotoViewerForm(PhotoSet photoSet, List<PhotoVariant> variants)
         {
@@ -45,7 +56,10 @@ namespace AstroSymbols
             header.Text = BuildHeader();
 
             tabs.Dock = DockStyle.Fill;
-            tabs.SelectedIndexChanged += (sender, args) => PopulateSelected();
+            tabs.SelectedIndexChanged += (sender, args) =>
+            {
+                if (ready) PopulateSelected();
+            };
 
             var layout = new TableLayoutPanel
             {
@@ -60,6 +74,13 @@ namespace AstroSymbols
             Controls.Add(layout);
 
             BuildTabs();
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            ready = true;
+            PopulateSelected();
         }
 
         private string BuildHeader()
@@ -120,31 +141,62 @@ namespace AstroSymbols
             int symbol = index < tabSymbols.Count ? tabSymbols[index] : index;
             flow.SuspendLayout();
 
-            foreach (PhotoEntry entry in photoSet.Entries)
+            try
             {
-                if (entry.Class != symbol) continue;
-                if (entry.Split) continue;
+                int cells = 0;
+                int skipped = 0;
 
-                if (entry.Preview != null)
-                    flow.Controls.Add(CreateCell(entry.Preview, "фото" + Environment.NewLine + entry.FileName, false));
+                foreach (PhotoEntry entry in photoSet.Entries)
+                {
+                    if (entry.Class != symbol) continue;
+                    if (entry.Split) continue;
 
-                if (entry.Glyph != null)
-                    flow.Controls.Add(CreateCell(ScaleNearest(entry.Glyph.ToBitmap(), ThumbSize),
-                        "образ" + Environment.NewLine + "(нормализован)", false));
-                else
-                    flow.Controls.Add(CreateCell(null, "образ не найден" + Environment.NewLine + entry.Note, true));
+                    if (cells >= MaxCellsPerTab) { ++skipped; continue; }
+
+                    if (entry.Preview != null)
+                    {
+                        flow.Controls.Add(CreateCell(entry.Preview, "фото" + Environment.NewLine + entry.FileName, false));
+                        ++cells;
+                    }
+
+                    if (entry.Glyph != null)
+                    {
+                        using (Bitmap raw = entry.Glyph.ToBitmap())
+                            flow.Controls.Add(CreateCell(ScaleNearest(raw, ThumbSize),
+                                "образ" + Environment.NewLine + "(нормализован)", false));
+                        ++cells;
+                    }
+                    else
+                    {
+                        flow.Controls.Add(CreateCell(null, "образ не найден" + Environment.NewLine + entry.Note, true));
+                        ++cells;
+                    }
+                }
+
+                int number = 0;
+                foreach (PhotoVariant variant in variants)
+                {
+                    if (variant.Class != symbol) continue;
+                    ++number;
+                    if (cells >= MaxCellsPerTab) { ++skipped; continue; }
+
+                    using (Bitmap raw = variant.Glyph.ToBitmap())
+                        flow.Controls.Add(CreateCell(ScaleNearest(raw, ThumbSize), "вариант " + number, false));
+                    ++cells;
+                }
+
+                if (skipped > 0)
+                    flow.Controls.Add(CreateCell(null,
+                        "показаны не все" + Environment.NewLine + "скрыто " + skipped, true));
             }
-
-            int number = 0;
-            foreach (PhotoVariant variant in variants)
+            catch (Exception exception)
             {
-                if (variant.Class != symbol) continue;
-                ++number;
-                flow.Controls.Add(CreateCell(ScaleNearest(variant.Glyph.ToBitmap(), ThumbSize),
-                    "вариант " + number, false));
+                flow.Controls.Add(CreateCell(null, "ошибка отображения" + Environment.NewLine + exception.Message, true));
             }
-
-            flow.ResumeLayout();
+            finally
+            {
+                flow.ResumeLayout();
+            }
         }
 
         private Control CreateCell(Bitmap image, string caption, bool warning)
@@ -178,7 +230,7 @@ namespace AstroSymbols
                 Text = caption,
                 TextAlign = ContentAlignment.TopCenter,
                 ForeColor = warning ? Color.Firebrick : Color.DimGray,
-                Font = new Font("Segoe UI", 7.5F)
+                Font = captionFont
             };
 
             panel.Controls.Add(picture);
@@ -187,7 +239,8 @@ namespace AstroSymbols
         }
 
         /// <summary>
-        /// Увеличение бинарного образа без сглаживания – штрихи остаются чёткими
+        /// Увеличение бинарного образа без сглаживания – штрихи остаются чёткими.
+        /// Исходная картинка остаётся во владении вызывающего кода.
         /// </summary>
         private Bitmap ScaleNearest(Bitmap source, int side)
         {
@@ -200,7 +253,6 @@ namespace AstroSymbols
                 graphics.DrawImage(source, new Rectangle(0, 0, side, side));
             }
 
-            source.Dispose();
             owned.Add(result);
             return result;
         }
@@ -212,6 +264,7 @@ namespace AstroSymbols
                 foreach (Bitmap bitmap in owned)
                     bitmap.Dispose();
                 owned.Clear();
+                captionFont.Dispose();
             }
             base.Dispose(disposing);
         }

@@ -548,7 +548,7 @@ namespace AstroSymbols
             this.textStructure.TextAlign = System.Windows.Forms.HorizontalAlignment.Center;
             this.textStructure.Width = 118;
             ConfigureNumeric(this.numericEpochs, 1M, 20000M, 120M, 62, "numericEpochs");
-            ConfigureNumeric(this.numericRate, 0.001M, 2M, 0.25M, 62, "numericRate");
+            ConfigureNumeric(this.numericRate, 0.001M, 2M, 0.1M, 62, "numericRate");
             this.numericRate.DecimalPlaces = 3;
             this.numericRate.Increment = 0.025M;
             ConfigureNumeric(this.numericBatch, 1M, 256M, 16M, 54, "numericBatch");

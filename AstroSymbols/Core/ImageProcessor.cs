@@ -42,6 +42,26 @@ namespace AstroSymbols
         /// <summary>Минимальная площадь связной области, px</summary>
         public int MinComponentArea = 12;
 
+        /// <summary>
+        /// Доля штриха, которая должна приходиться на самую крупную связную область.
+        /// У целого рисунка почти весь штрих связан, у шума и рассыпавшейся линии
+        /// он разбит на десятки мелких пятен.
+        /// </summary>
+        public double MinLargestComponentShare = 0.55;
+
+        /// <summary>
+        /// Минимальная средняя толщина штриха в пикселях нормализованного образа.
+        /// Линия тоньше пикселя при уменьшении кадра рвётся на точки.
+        /// </summary>
+        public double MinStrokeThickness = 1.6;
+
+        /// <summary>
+        /// Делитель порога покрытия при уменьшении образа: пиксель холста считается
+        /// штрихом, если штрихом занята 1/CoverageDivisor часть исходных пикселей.
+        /// Чем больше делитель, тем тоньше сохраняемые линии.
+        /// </summary>
+        public int CoverageDivisor = 16;
+
         public ProcessingSettings Clone()
         {
             return (ProcessingSettings)MemberwiseClone();
@@ -176,12 +196,115 @@ namespace AstroSymbols
                 return result;
             }
 
+            // Штрих на кадре может быть целым, но при уменьшении до холста тонкая линия
+            // рвётся на отдельные точки. Такой образ нельзя отдавать в выборку: сеть
+            // выучит шум, а искажения размножат его в десятки копий.
+            string quality = CheckGlyphQuality(glyph);
+            if (quality != null)
+            {
+                result.Note = quality;
+                return result;
+            }
+
             result.Found = true;
             string paperNote = search.IsEmpty ? "лист не найден" : $"лист {search.Width}×{search.Height}";
             result.Note = $"{paperNote} · образ {bounds.Width}×{bounds.Height} · штрихов {components} · " +
                           $"заполнение {glyph.InkRatio:P1}";
 
             return result;
+        }
+
+        /// <summary>
+        /// Проверка, что нормализованный образ похож на рисунок, а не на шум.
+        /// Возвращает причину отказа либо null, если образ годен.
+        /// </summary>
+        private string CheckGlyphQuality(Glyph glyph)
+        {
+            int total = glyph.InkCount;
+            if (total == 0) return "Образ пуст";
+
+            int width = glyph.Width;
+            int height = glyph.Height;
+            var visited = new bool[glyph.Ink.Length];
+            var stack = new Stack<int>();
+            int largest = 0;
+            int components = 0;
+
+            for (int start = 0; start < glyph.Ink.Length; start++)
+            {
+                if (glyph.Ink[start] == 0 || visited[start]) continue;
+
+                ++components;
+                int area = 0;
+                stack.Clear();
+                stack.Push(start);
+                visited[start] = true;
+
+                while (stack.Count > 0)
+                {
+                    int index = stack.Pop();
+                    ++area;
+                    int x = index % width;
+                    int y = index / width;
+
+                    if (x > 0 && glyph.Ink[index - 1] != 0 && !visited[index - 1])
+                    {
+                        visited[index - 1] = true;
+                        stack.Push(index - 1);
+                    }
+                    if (x < width - 1 && glyph.Ink[index + 1] != 0 && !visited[index + 1])
+                    {
+                        visited[index + 1] = true;
+                        stack.Push(index + 1);
+                    }
+                    if (y > 0 && glyph.Ink[index - width] != 0 && !visited[index - width])
+                    {
+                        visited[index - width] = true;
+                        stack.Push(index - width);
+                    }
+                    if (y < height - 1 && glyph.Ink[index + width] != 0 && !visited[index + width])
+                    {
+                        visited[index + width] = true;
+                        stack.Push(index + width);
+                    }
+                }
+
+                if (area > largest) largest = area;
+            }
+
+            double share = largest / (double)total;
+            if (share < Settings.MinLargestComponentShare)
+                return $"Штрих рассыпался на {components} частей (крупнейшая {share:P0}) – нужен более жирный штрих";
+
+            // Средняя толщина штриха: площадь, делённая на длину скелета, оценивается
+            // через периметр – у линии толщиной в пиксель периметр почти равен площади
+            double thickness = 2.0 * total / Math.Max(1.0, Perimeter(glyph));
+            if (thickness < Settings.MinStrokeThickness)
+                return $"Штрих слишком тонкий ({thickness:F1} px) – обведите символ толще";
+
+            return null;
+        }
+
+        /// <summary>
+        /// Периметр штриха: число пикселей штриха, у которых есть соседний фоновый пиксель
+        /// </summary>
+        private static int Perimeter(Glyph glyph)
+        {
+            int width = glyph.Width;
+            int height = glyph.Height;
+            int perimeter = 0;
+
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                {
+                    if (glyph.Ink[y * width + x] == 0) continue;
+                    if (x == 0 || y == 0 || x == width - 1 || y == height - 1 ||
+                        glyph.Ink[y * width + x - 1] == 0 || glyph.Ink[y * width + x + 1] == 0 ||
+                        glyph.Ink[(y - 1) * width + x] == 0 || glyph.Ink[(y + 1) * width + x] == 0)
+                        ++perimeter;
+                }
+
+            return perimeter;
         }
 
         /// <summary>
@@ -903,7 +1026,7 @@ namespace AstroSymbols
                         }
                     }
 
-                    if (total > 0 && hit * 4 >= total)
+                    if (total > 0 && hit * Settings.CoverageDivisor >= total)
                         glyph[offsetX + tx, offsetY + ty] = 1;
                 }
             }

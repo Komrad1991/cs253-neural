@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -22,7 +22,10 @@ namespace NeuralNetwork1
         {
             get
             {
-                var selectedItem = (string) netTypeBox.SelectedItem;
+                string selectedItem = netTypeBox.SelectedItem as string;
+                if (selectedItem == null)
+                    throw new InvalidOperationException("Тип нейросети не выбран.");
+
                 if (!networksCache.ContainsKey(selectedItem))
                     networksCache.Add(selectedItem, CreateNetwork(selectedItem));
 
@@ -40,6 +43,7 @@ namespace NeuralNetwork1
         public NeuralNetworksStand(Dictionary<string, Func<int[], BaseNetwork>> networksFabric)
         {
             InitializeComponent();
+            netStructureBox.TextChanged += NetStructureBox_TextChanged;
             this.networksFabric = networksFabric;
             netTypeBox.Items.AddRange(this.networksFabric.Keys.Select(s => (object) s).ToArray());
             netTypeBox.SelectedIndex = 0;
@@ -54,6 +58,19 @@ namespace NeuralNetwork1
 
             button3_Click(this, null);
             pictureBox1.Image = Properties.Resources.Title;
+        }
+
+        private void NetStructureBox_TextChanged(object sender, EventArgs e)
+        {
+            // Любое изменение структуры делает ранее созданные сети несовместимыми с ней
+            ResetNetworkCache();
+        }
+
+        private void ResetNetworkCache()
+        {
+            foreach (var network in networksCache.Values)
+                network.TrainProgress -= UpdateLearningInfo;
+            networksCache.Clear();
         }
 
         public void UpdateLearningInfo(double progress, double error, TimeSpan elapsedTime)
@@ -118,11 +135,32 @@ namespace NeuralNetwork1
 
         private void pictureBox1_MouseClick(object sender, MouseEventArgs e)
         {
+            if (!TryGetNet(out BaseNetwork network)) return;
+
             Sample fig = generator.GenerateFigure();
 
-            Net.Predict(fig);
+            network.Predict(fig);
 
             set_result(fig);
+        }
+
+        /// <summary>
+        /// Безопасно получает текущую сеть, показывая сообщение при ошибке в структуре
+        /// </summary>
+        private bool TryGetNet(out BaseNetwork network)
+        {
+            network = null;
+            try
+            {
+                network = Net;
+                return true;
+            }
+            catch (Exception exception)
+            {
+                MessageBox.Show("Не удалось создать нейросеть: " + exception.Message,
+                    "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
         }
 
         private async Task<double> train_networkAsync(int training_size, int epoches, double acceptable_error,
@@ -149,9 +187,6 @@ namespace NeuralNetwork1
 
                 label1.Text = "Щелкните на картинку для теста нового образа";
                 label1.ForeColor = Color.Green;
-                groupBox1.Enabled = true;
-                pictureBox1.Enabled = true;
-                trainOneButton.Enabled = true;
                 StatusLabel.Text = "Ошибка: " + f;
                 StatusLabel.ForeColor = Color.Green;
                 return f;
@@ -159,6 +194,18 @@ namespace NeuralNetwork1
             catch (Exception e)
             {
                 label1.Text = $"Исключение: {e.Message}";
+                StatusLabel.Text = "Ошибка обучения";
+                StatusLabel.ForeColor = Color.Red;
+            }
+            finally
+            {
+                // Управление должно вернуться пользователю и после неудачного обучения
+                if (!IsDisposed)
+                {
+                    groupBox1.Enabled = true;
+                    pictureBox1.Enabled = true;
+                    trainOneButton.Enabled = true;
+                }
             }
 
             return 0;
@@ -175,69 +222,131 @@ namespace NeuralNetwork1
         private void button2_Click(object sender, EventArgs e)
         {
             Enabled = false;
-            //  Тут просто тестирование новой выборки
-            //  Создаём новую обучающую выборку
-            SamplesSet samples = new SamplesSet();
+            try
+            {
+                //  Тут просто тестирование новой выборки
+                //  Создаём новую обучающую выборку
+                SamplesSet samples = new SamplesSet();
 
-            for (int i = 0; i < (int) TrainingSizeCounter.Value; i++)
-                samples.AddSample(generator.GenerateFigure());
+                for (int i = 0; i < (int) TrainingSizeCounter.Value; i++)
+                    samples.AddSample(generator.GenerateFigure());
 
-            double accuracy = samples.TestNeuralNetwork(Net);
+                double accuracy = samples.TestNeuralNetwork(Net);
 
-            StatusLabel.Text = $"Точность на тестовой выборке : {accuracy * 100,5:F2}%";
-            StatusLabel.ForeColor = accuracy * 100 >= AccuracyCounter.Value ? Color.Green : Color.Red;
-
-            Enabled = true;
+                StatusLabel.Text = $"Точность на тестовой выборке : {accuracy * 100,5:F2}%";
+                StatusLabel.ForeColor = accuracy * 100 >= AccuracyCounter.Value ? Color.Green : Color.Red;
+            }
+            catch (Exception exception)
+            {
+                StatusLabel.Text = "Ошибка тестирования: " + exception.Message;
+                StatusLabel.ForeColor = Color.Red;
+            }
+            finally
+            {
+                Enabled = true;
+            }
         }
 
         private void button3_Click(object sender, EventArgs e)
         {
             //  Проверяем корректность задания структуры сети
-            int[] structure = CurrentNetworkStructure();
-            if (structure.Length < 2 || structure[0] != 400 ||
-                structure[structure.Length - 1] != generator.FigureCount)
+            if (!TryReadNetworkStructure(out _, out string error))
             {
-                MessageBox.Show(
-                    $"В сети должно быть более двух слоёв, первый слой должен содержать 400 нейронов, последний - ${generator.FigureCount}",
-                    "Ошибка", MessageBoxButtons.OK);
+                MessageBox.Show(error, "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
-            // Чистим старые подписки сетей
-            foreach (var network in networksCache.Values)
-                network.TrainProgress -= UpdateLearningInfo;
-            // Пересоздаём все сети с новой структурой
-            networksCache = networksCache.ToDictionary(oldNet => oldNet.Key, oldNet => CreateNetwork(oldNet.Key));
+            // Сети будут созданы заново с новой структурой при следующем обращении.
+            // Старые подписки при этом снимаются, чтобы они не держали обработчики формы.
+            ResetNetworkCache();
         }
 
         private int[] CurrentNetworkStructure()
         {
-            return netStructureBox.Text.Split(';').Select(int.Parse).ToArray();
+            if (!TryReadNetworkStructure(out int[] structure, out string error))
+                throw new InvalidOperationException(error);
+            return structure;
+        }
+
+        /// <summary>
+        /// Разбирает и проверяет структуру сети: не менее двух слоёв,
+        /// 400 входов, положительное число нейронов в каждом слое,
+        /// число выходов равно текущему числу классов.
+        /// </summary>
+        private bool TryReadNetworkStructure(out int[] structure, out string error)
+        {
+            structure = null;
+            error = null;
+
+            string[] parts = netStructureBox.Text.Split(';');
+            if (parts.Length < 2)
+            {
+                error = "Структура сети должна содержать не менее двух слоёв, например: 400;500;20;4";
+                return false;
+            }
+
+            int[] values = new int[parts.Length];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string token = parts[i].Trim();
+                if (!int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out values[i]) ||
+                    values[i] <= 0)
+                {
+                    error = $"Слой {i + 1}: «{token}» не является целым положительным числом.";
+                    return false;
+                }
+            }
+
+            if (values[0] != 400)
+            {
+                error = "Первый слой должен содержать 400 нейронов (сенсоров).";
+                return false;
+            }
+
+            if (values[values.Length - 1] != generator.FigureCount)
+            {
+                error = $"Последний слой должен содержать {generator.FigureCount} нейронов – по числу классов.";
+                return false;
+            }
+
+            structure = values;
+            return true;
         }
 
         private void classCounter_ValueChanged(object sender, EventArgs e)
         {
             generator.FigureCount = (int) classCounter.Value;
             var vals = netStructureBox.Text.Split(';');
-            if (int.TryParse(vals.Last(), out _))
+            if (vals.Length > 0 && int.TryParse(vals[vals.Length - 1].Trim(), out _))
             {
                 vals[vals.Length - 1] = classCounter.Value.ToString();
-                netStructureBox.Text = vals.Aggregate((partialPhrase, word) => $"{partialPhrase};{word}");
+                netStructureBox.Text = string.Join(";", vals);
             }
 
+            // Размер выходного слоя изменился – старые сети больше не подходят
+            ResetNetworkCache();
             UpdateClassLegend();
         }
 
         private void btnTrainOne_Click(object sender, EventArgs e)
         {
-            if (Net == null) return;
-            Sample fig = generator.GenerateFigure();
-            pictureBox1.Image = generator.GenBitmap();
-            pictureBox1.Invalidate();
-            Net.MaxParallelThreads = parallelCheckBox.Checked ? (int) threadsCounter.Value : 1;
-            Net.Train(fig, 0.00005, parallelCheckBox.Checked);
-            Net.Predict(fig);
-            set_result(fig);
+            if (!TryGetNet(out BaseNetwork network)) return;
+
+            try
+            {
+                Sample fig = generator.GenerateFigure();
+                pictureBox1.Image = generator.GenBitmap();
+                pictureBox1.Invalidate();
+                network.MaxParallelThreads = parallelCheckBox.Checked ? (int) threadsCounter.Value : 1;
+                network.Train(fig, 0.00005, parallelCheckBox.Checked);
+                network.Predict(fig);
+                set_result(fig);
+            }
+            catch (Exception exception)
+            {
+                label1.Text = $"Исключение: {exception.Message}";
+                label1.ForeColor = Color.Red;
+            }
         }
 
         private BaseNetwork CreateNetwork(string networkName)

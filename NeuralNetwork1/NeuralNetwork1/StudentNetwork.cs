@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Threading.Tasks;
 
@@ -259,8 +259,16 @@ namespace NeuralNetwork1
 
             double[] output = workspace.Activations[layersCount];
             int outputsCount = output.Length;
+            bool hasTeacher = sample.actualClass != FigureType.Undef;
             int actualClass = (int)sample.actualClass;
-            bool hasTeacher = actualClass >= 0 && actualClass < outputsCount;
+
+            if (hasTeacher && (actualClass < 0 || actualClass >= outputsCount))
+                throw new ArgumentException(
+                    $"Класс образа {sample.actualClass} вне диапазона выходов сети (выходов: {outputsCount}). " +
+                    "Пересоздайте сеть под текущее число классов.", nameof(sample));
+            if (!hasTeacher && (sample.Output == null || sample.Output.Length != outputsCount))
+                throw new ArgumentException(
+                    $"Выходной вектор образа не соответствует числу выходов сети ({outputsCount}).", nameof(sample));
 
             // Ошибка выходного слоя. Если класс образа известен, цель берём по нему,
             // иначе - из вектора Output (он мог быть перезаписан результатом распознавания)

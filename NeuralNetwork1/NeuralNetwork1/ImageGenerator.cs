@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -21,6 +21,11 @@ namespace NeuralNetwork1
         
         //  private int margin = 50;
         private Random rand = new Random();
+
+        private int figureCount = 4;
+        private int figureCenterGitter = 50;
+        private int figureSizeGitter = 50;
+        private int figureSize = 100;
         
         /// <summary>
         /// Текущая сгенерированная фигура
@@ -30,22 +35,62 @@ namespace NeuralNetwork1
         /// <summary>
         /// Количество классов генерируемых фигур (4 - максимум)
         /// </summary>
-        public int FigureCount { get; set; } = 4;
+        public int FigureCount
+        {
+            get => figureCount;
+            set
+            {
+                if (value < 1 || value > 4)
+                    throw new ArgumentOutOfRangeException(nameof(FigureCount), "Количество классов должно быть от 1 до 4.");
+                figureCount = value;
+            }
+        }
 
         /// <summary>
-        /// Диапазон смещения центра фигуры (по умолчанию +/- 20 пикселов от центра)
+        /// Диапазон смещения центра окружности (допустимо от 0 до 72)
         /// </summary>
-        public int FigureCenterGitter { get; set; } = 50;
+        public int FigureCenterGitter
+        {
+            get => figureCenterGitter;
+            set
+            {
+                if (value < 0 || value > 72)
+                    throw new ArgumentOutOfRangeException(nameof(FigureCenterGitter), "Разброс центра должен быть от 0 до 72.");
+                figureCenterGitter = value;
+            }
+        }
 
         /// <summary>
-        /// Диапазон разброса размера фигур
+        /// Диапазон разброса размера фигур (от 0 до 50, строго меньше FigureSize)
         /// </summary>
-        public int FigureSizeGitter { get; set; } = 50;
+        public int FigureSizeGitter
+        {
+            get => figureSizeGitter;
+            set
+            {
+                if (value < 0 || value > 50)
+                    throw new ArgumentOutOfRangeException(nameof(FigureSizeGitter), "Разброс размера должен быть от 0 до 50.");
+                if (value >= figureSize)
+                    throw new ArgumentOutOfRangeException(nameof(FigureSizeGitter), "Разброс размера должен быть меньше размера фигуры.");
+                figureSizeGitter = value;
+            }
+        }
 
         /// <summary>
-        /// Диапазон разброса размера фигур
+        /// Базовый размер фигуры (от 1 до 151, строго больше FigureSizeGitter)
         /// </summary>
-        public int FigureSize { get; set; } = 100;
+        public int FigureSize
+        {
+            get => figureSize;
+            set
+            {
+                if (value < 1 || value > 151)
+                    throw new ArgumentOutOfRangeException(nameof(FigureSize), "Размер фигуры должен быть от 1 до 151.");
+                if (value <= figureSizeGitter)
+                    throw new ArgumentOutOfRangeException(nameof(FigureSize), "Размер фигуры должен быть больше разброса размера.");
+                figureSize = value;
+            }
+        }
         
         /// <summary>
         /// Очистка образа
@@ -98,31 +143,15 @@ namespace NeuralNetwork1
 
         private Point GetCenterPoint()
         {
-            int x = 100 + rand.Next(-FigureSizeGitter / 2, FigureSizeGitter / 2);
-            int y = 100 + rand.Next(-FigureSizeGitter / 2, FigureSizeGitter / 2);
+            int x = 100 + rand.Next(-FigureCenterGitter / 2, FigureCenterGitter / 2);
+            int y = 100 + rand.Next(-FigureCenterGitter / 2, FigureCenterGitter / 2);
             return new Point(x, y);
         }
        
         public void get_random_figure()
         {
-            ClearImage();
-            int type = rand.Next(0, 4);
-            switch (type)
-            {
-                case 0:
-                    create_sin();
-                    break;
-                case 1:
-                    create_rectangle();
-                    break;
-                case 2:
-                    create_triangle();
-                    break;
-                default:
-                case 3:
-                    create_circle();
-                    break;
-            }
+            // generate_figure сам выбирает класс в диапазоне 0..FigureCount-1
+            generate_figure();
         }
 
         private void Bresenham(int x, int y, int x2, int y2)
@@ -198,9 +227,8 @@ namespace NeuralNetwork1
         {
             currentFigure = FigureType.Circle;
 
-            Point center = GetCenterPoint();
-
             int radius = rand.Next(50, 65);
+            Point center = GetCenterPoint();
 
             for (double t = 0; t < 2 * Math.PI; t += 0.01)
             {

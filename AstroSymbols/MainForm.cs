@@ -1171,8 +1171,15 @@ namespace AstroSymbols
                 return;
             }
 
-            using (var viewer = new PhotoViewerForm(photoSet, photoVariants))
-                viewer.ShowDialog(this);
+            try
+            {
+                using (var viewer = new PhotoViewerForm(photoSet, photoVariants))
+                    viewer.ShowDialog(this);
+            }
+            catch (Exception exception)
+            {
+                AppendLog("Не удалось открыть просмотр изображений: " + exception.Message);
+            }
         }
 
         private void ButtonClearDataset_Click(object sender, EventArgs e)
