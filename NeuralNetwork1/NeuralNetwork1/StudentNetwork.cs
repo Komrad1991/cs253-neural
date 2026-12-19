@@ -9,7 +9,7 @@ namespace NeuralNetwork1
     /// обучаемый методом обратного распространения ошибки.
     /// Поддерживает переключаемое распараллеливание вычислений с ограничением числа потоков (MaxParallelThreads).
     /// </summary>
-    public class StudentNetwork : BaseNetwork
+    public class StudentNetwork : BaseNetwork, INetworkTuning
     {
         /// <summary>
         /// Нормировка сенсоров: количество закрашенных пикселей строки/столбца (0..200) сжимается в 0..1,
@@ -18,19 +18,15 @@ namespace NeuralNetwork1
         private const double SensorScale = 1.0 / 20.0;
 
         /// <summary>
-        /// Скорость обучения
+        /// Значения гиперпараметров по умолчанию
         /// </summary>
-        private const double LearningRate = 0.3;
+        private const double DefaultLearningRate = 0.3;
+        private const double DefaultMomentum = 0.9;
+        private const int DefaultBatchSize = 32;
 
-        /// <summary>
-        /// Коэффициент инерции (momentum), сглаживающий шаг обучения
-        /// </summary>
-        private const double Momentum = 0.9;
-
-        /// <summary>
-        /// Размер мини-выборки, по которой накапливается и применяется градиент
-        /// </summary>
-        private const int BatchSize = 32;
+        private double learningRate = DefaultLearningRate;
+        private double momentum = DefaultMomentum;
+        private int miniBatchSize = DefaultBatchSize;
 
         /// <summary>
         /// Ограничение числа итераций при обучении одному образу (защита от бесконечного цикла)
@@ -93,6 +89,49 @@ namespace NeuralNetwork1
         }
 
         /// <summary>
+        /// Скорость обучения. Меняется в экспериментах: слишком большая приводит к расходимости,
+        /// слишком маленькая – к медленному обучению.
+        /// </summary>
+        public double LearningRate
+        {
+            get { return learningRate; }
+            set
+            {
+                if (value <= 0.0 || value > 10.0)
+                    throw new ArgumentOutOfRangeException(nameof(value), "Скорость обучения должна быть в диапазоне (0; 10].");
+                learningRate = value;
+            }
+        }
+
+        /// <summary>
+        /// Коэффициент инерции: доля предыдущего шага, добавляемая к текущему
+        /// </summary>
+        public double Momentum
+        {
+            get { return momentum; }
+            set
+            {
+                if (value < 0.0 || value >= 1.0)
+                    throw new ArgumentOutOfRangeException(nameof(value), "Коэффициент инерции должен быть в диапазоне [0; 1).");
+                momentum = value;
+            }
+        }
+
+        /// <summary>
+        /// Размер мини-выборки, по которой накапливается и применяется градиент
+        /// </summary>
+        public int BatchSize
+        {
+            get { return miniBatchSize; }
+            set
+            {
+                if (value < 1)
+                    throw new ArgumentOutOfRangeException(nameof(value), "Размер мини-выборки должен быть положительным.");
+                miniBatchSize = value;
+            }
+        }
+
+        /// <summary>
         /// Обучение сети одному образу
         /// </summary>
         /// <param name="sample">Образец для обучения с известным классом</param>
@@ -144,7 +183,7 @@ namespace NeuralNetwork1
             if (samplesCount == 0)
                 return 0.0;
 
-            int batchSize = Math.Min(BatchSize, samplesCount);
+            int batchSize = Math.Min(miniBatchSize, samplesCount);
 
             // У каждого потока собственные буферы активаций, дельт и градиентов,
             // поэтому потоки никогда не пишут в одну и ту же память
@@ -412,20 +451,20 @@ namespace NeuralNetwork1
                     previousBiasUpdates, scale, inputsCount);
         }
 
-        private static void UpdateNeuron(int neuron, double[,] layerWeights, double[] layerBiases,
+        private void UpdateNeuron(int neuron, double[,] layerWeights, double[] layerBiases,
             double[,] weightGradient, double[] biasGradient, double[,] previousWeightUpdates,
             double[] previousBiasUpdates, double scale, int inputsCount)
         {
             for (int j = 0; j < inputsCount; j++)
             {
-                double update = Momentum * previousWeightUpdates[neuron, j] -
-                                LearningRate * scale * weightGradient[neuron, j];
+                double update = momentum * previousWeightUpdates[neuron, j] -
+                                learningRate * scale * weightGradient[neuron, j];
                 previousWeightUpdates[neuron, j] = update;
                 layerWeights[neuron, j] += update;
             }
 
-            double biasUpdate = Momentum * previousBiasUpdates[neuron] -
-                                LearningRate * scale * biasGradient[neuron];
+            double biasUpdate = momentum * previousBiasUpdates[neuron] -
+                                learningRate * scale * biasGradient[neuron];
             previousBiasUpdates[neuron] = biasUpdate;
             layerBiases[neuron] += biasUpdate;
         }

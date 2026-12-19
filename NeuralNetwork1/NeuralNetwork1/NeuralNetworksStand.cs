@@ -111,14 +111,7 @@ namespace NeuralNetwork1
         /// </summary>
         private static string FigureName(FigureType type)
         {
-            switch (type)
-            {
-                case FigureType.Triangle: return "Треугольник";
-                case FigureType.Rectangle: return "Прямоугольник";
-                case FigureType.Circle: return "Окружность";
-                case FigureType.Sinusiod: return "Синусоида";
-                default: return "не определён";
-            }
+            return FigureInfo.Name(type);
         }
 
         /// <summary>
@@ -378,6 +371,34 @@ namespace NeuralNetwork1
         private void testNetButton_MouseEnter(object sender, EventArgs e)
         {
             infoStatusLabel.Text = "Тестировать нейросеть на тестовой выборке такого же размера";
+        }
+
+        /// <summary>
+        /// Открывает вторую версию интерфейса – одновременное сравнение всех сетей.
+        /// </summary>
+        private void openComparisonButton_Click(object sender, EventArgs e)
+        {
+            using (var form = new ComparisonForm(networksFabric))
+                form.ShowDialog(this);
+        }
+
+        private void openComparisonButton_MouseEnter(object sender, EventArgs e)
+        {
+            infoStatusLabel.Text = "Вторая версия стенда: обе сети обучаются и тестируются одновременно";
+        }
+
+        /// <summary>
+        /// Открывает окно автоматического прогона сетей по сетке настроек с записью в CSV.
+        /// </summary>
+        private void openExperimentsButton_Click(object sender, EventArgs e)
+        {
+            using (var form = new ExperimentsForm(networksFabric))
+                form.ShowDialog(this);
+        }
+
+        private void openExperimentsButton_MouseEnter(object sender, EventArgs e)
+        {
+            infoStatusLabel.Text = "Прогон всех сетей по разным настройкам с записью результатов в CSV-таблицу";
         }
     }
 }

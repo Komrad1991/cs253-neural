@@ -20,7 +20,29 @@ namespace NeuralNetwork1
         public bool[,] img = new bool[200, 200];
         
         //  private int margin = 50;
-        private Random rand = new Random();
+        private readonly Random rand;
+
+        /// <summary>
+        /// Генератор с нефиксированным зерном: каждая выборка уникальна (обычный режим работы формы)
+        /// </summary>
+        public GenerateImage() : this(new Random())
+        {
+        }
+
+        /// <summary>
+        /// Генератор с фиксированным зерном: последовательность фигур воспроизводима,
+        /// что необходимо для честного сравнения сетей на одинаковых выборках
+        /// </summary>
+        public GenerateImage(int seed) : this(new Random(seed))
+        {
+        }
+
+        public GenerateImage(Random random)
+        {
+            if (random == null)
+                throw new ArgumentNullException(nameof(random));
+            rand = random;
+        }
 
         private int figureCount = 4;
         private int figureCenterGitter = 50;

@@ -1,8 +1,32 @@
-﻿using System;
+using System;
 
 namespace NeuralNetwork1
 {
     public delegate void TrainProgressHandler(double progress, double error, TimeSpan time);
+
+    /// <summary>
+    /// Гиперпараметры обучения, которые поддерживают не все реализации: например,
+    /// Accord.Net обучается Resilient Backpropagation и скорость обучения не использует.
+    /// Сети, поддерживающие настройку, реализуют этот интерфейс.
+    /// </summary>
+    public interface INetworkTuning
+    {
+        /// <summary>
+        /// Скорость обучения
+        /// </summary>
+        double LearningRate { get; set; }
+
+        /// <summary>
+        /// Коэффициент инерции (momentum), сглаживающий шаг обучения
+        /// </summary>
+        double Momentum { get; set; }
+
+        /// <summary>
+        /// Размер мини-выборки, по которой накапливается и применяется градиент
+        /// </summary>
+        int BatchSize { get; set; }
+    }
+
     /// <summary>
     /// Базовый класс для реализации как самодельного персептрона, так и обёртки для ActivationNetwork из Accord.Net
     /// </summary>

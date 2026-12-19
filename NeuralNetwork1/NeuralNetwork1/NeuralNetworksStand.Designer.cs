@@ -1,4 +1,4 @@
-﻿namespace NeuralNetwork1
+namespace NeuralNetwork1
 {
     partial class NeuralNetworksStand
     {
@@ -63,6 +63,9 @@
             this.statusStrip1 = new System.Windows.Forms.StatusStrip();
             this.infoStatusLabel = new System.Windows.Forms.ToolStripStatusLabel();
             this.elapsedTimeLabel = new System.Windows.Forms.Label();
+            this.toolsPanel = new System.Windows.Forms.TableLayoutPanel();
+            this.openComparisonButton = new System.Windows.Forms.Button();
+            this.openExperimentsButton = new System.Windows.Forms.Button();
             this.вапрвапрToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.StatusLabel = new System.Windows.Forms.Label();
             label2 = new System.Windows.Forms.Label();
@@ -184,17 +187,19 @@
             this.rightLayout.Controls.Add(this.progressBar1, 0, 4);
             this.rightLayout.Controls.Add(this.elapsedTimeLabel, 0, 5);
             this.rightLayout.Controls.Add(this.trainOneButton, 0, 6);
+            this.rightLayout.Controls.Add(this.toolsPanel, 0, 7);
             this.rightLayout.Dock = System.Windows.Forms.DockStyle.Fill;
             this.rightLayout.Margin = new System.Windows.Forms.Padding(5, 10, 10, 10);
             this.rightLayout.Name = "rightLayout";
             this.rightLayout.Padding = new System.Windows.Forms.Padding(0, 0, 20, 0);
-            this.rightLayout.RowCount = 7;
+            this.rightLayout.RowCount = 8;
             this.rightLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
             this.rightLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 500F));
             this.rightLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 40F));
             this.rightLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 132F));
             this.rightLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 40F));
             this.rightLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
+            this.rightLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 60F));
             this.rightLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 60F));
             this.rightLayout.TabIndex = 1;
             // 
@@ -499,6 +504,42 @@
             this.trainOneButton.UseVisualStyleBackColor = true;
             this.trainOneButton.Click += new System.EventHandler(this.btnTrainOne_Click);
             // 
+            // toolsPanel
+            // 
+            this.toolsPanel.ColumnCount = 2;
+            this.toolsPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 50F));
+            this.toolsPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 50F));
+            this.toolsPanel.Controls.Add(this.openComparisonButton, 0, 0);
+            this.toolsPanel.Controls.Add(this.openExperimentsButton, 1, 0);
+            this.toolsPanel.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.toolsPanel.Margin = new System.Windows.Forms.Padding(4, 4, 4, 8);
+            this.toolsPanel.Name = "toolsPanel";
+            this.toolsPanel.RowCount = 1;
+            this.toolsPanel.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100F));
+            this.toolsPanel.TabIndex = 21;
+            // 
+            // openComparisonButton
+            // 
+            this.openComparisonButton.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.openComparisonButton.Margin = new System.Windows.Forms.Padding(0, 0, 4, 0);
+            this.openComparisonButton.Name = "openComparisonButton";
+            this.openComparisonButton.TabIndex = 0;
+            this.openComparisonButton.Text = "Сравнить обе сети";
+            this.openComparisonButton.UseVisualStyleBackColor = true;
+            this.openComparisonButton.Click += new System.EventHandler(this.openComparisonButton_Click);
+            this.openComparisonButton.MouseEnter += new System.EventHandler(this.openComparisonButton_MouseEnter);
+            // 
+            // openExperimentsButton
+            // 
+            this.openExperimentsButton.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.openExperimentsButton.Margin = new System.Windows.Forms.Padding(4, 0, 0, 0);
+            this.openExperimentsButton.Name = "openExperimentsButton";
+            this.openExperimentsButton.TabIndex = 1;
+            this.openExperimentsButton.Text = "Прогон по настройкам (CSV)";
+            this.openExperimentsButton.UseVisualStyleBackColor = true;
+            this.openExperimentsButton.Click += new System.EventHandler(this.openExperimentsButton_Click);
+            this.openExperimentsButton.MouseEnter += new System.EventHandler(this.openExperimentsButton_MouseEnter);
+            // 
             // progressBar1
             // 
             this.progressBar1.Dock = System.Windows.Forms.DockStyle.Fill;
@@ -556,7 +597,7 @@
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(9F, 20F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-            this.ClientSize = new System.Drawing.Size(1280, 920);
+            this.ClientSize = new System.Drawing.Size(1280, 960);
             this.Controls.Add(this.mainLayout);
             this.Controls.Add(this.statusStrip1);
             this.Font = new System.Drawing.Font("Segoe UI", 12F);
@@ -623,6 +664,8 @@
         private System.Windows.Forms.ComboBox netTypeBox;
         private System.Windows.Forms.Label label11;
         private System.Windows.Forms.Label StatusLabel;
+        private System.Windows.Forms.TableLayoutPanel toolsPanel;
+        private System.Windows.Forms.Button openComparisonButton;
+        private System.Windows.Forms.Button openExperimentsButton;
     }
 }
-

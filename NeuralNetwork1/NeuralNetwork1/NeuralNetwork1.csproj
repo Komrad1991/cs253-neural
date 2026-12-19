@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -76,6 +76,22 @@
   <ItemGroup>
     <Compile Include="AccordNet.cs" />
     <Compile Include="BaseNetwork.cs" />
+    <Compile Include="ComparisonForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="ComparisonForm.Designer.cs">
+      <DependentUpon>ComparisonForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="ExperimentConsole.cs" />
+    <Compile Include="ExperimentPlan.cs" />
+    <Compile Include="ExperimentRunner.cs" />
+    <Compile Include="ExperimentsForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="ExperimentsForm.Designer.cs">
+      <DependentUpon>ExperimentsForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="FigureInfo.cs" />
     <Compile Include="NeuralNetworksStand.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -84,6 +100,13 @@
     </Compile>
     <Compile Include="ImageGenerator.cs" />
     <Compile Include="Neural.cs" />
+    <Compile Include="NetworkResultPanel.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="NetworkResultPanel.Designer.cs">
+      <DependentUpon>NetworkResultPanel.cs</DependentUpon>
+    </Compile>
+    <Compile Include="NetworkCapabilities.cs" />
     <Compile Include="StudentNetwork.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
